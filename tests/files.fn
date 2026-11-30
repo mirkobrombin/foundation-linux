@@ -146,3 +146,45 @@ test "an unnamed datagram socket reaches a peer that only listens" {
         panic("cannot remove the directory")
     }
 }
+
+test "a client connects to a listening Unix socket and gives up on silence" {
+    const dir = fs.CreateTempDirectory(scratch(), "linux-connect-") else {
+        panic("cannot create a directory")
+    }
+    const listener = ListenLocal(dir + "/server") else {
+        panic("cannot listen")
+    }
+    const client = ConnectLocal(dir + "/server", 200) else {
+        panic("cannot connect")
+    }
+    const accepted = Accept(listener) else {
+        panic("nobody connected")
+    }
+    const put = WriteSome(client, bytes.FromText("ping")) else {
+        panic("cannot write")
+    }
+    expect(put == 4)
+    const got = ReadSome(accepted.Descriptor, 16) else {
+        panic("cannot read")
+    }
+    const content = got.Text() else {
+        panic("not text")
+    }
+    expect(content == "ping")
+    const silence = ReadSome(client, 16)
+    match silence {
+        Ok(data): panic("nothing was sent back")
+        Err(error): expect(NothingYet(error))
+    }
+    const nobody = ConnectLocal(dir + "/absent", 200)
+    match nobody {
+        Ok(descriptor): panic("nobody listens there")
+        Err(error): {}
+    }
+    CloseDescriptor(client)
+    CloseDescriptor(accepted.Descriptor)
+    CloseDescriptor(listener)
+    fs.RemoveTree(dir, 16, 16) else {
+        panic("cannot remove the directory")
+    }
+}

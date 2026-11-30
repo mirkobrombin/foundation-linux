@@ -298,6 +298,16 @@ fdn_string linux_kernel_release(void) {
     return linux_owned_text(name.release, strlen(name.release));
 }
 
+/* Returns the name this program was started under, as its caller wrote
+ * it: the first word of its command line. */
+fdn_string linux_invoked_as(void) {
+    const char *name = program_invocation_name;
+    if (name == NULL) {
+        return fdn_string_static("", 0);
+    }
+    return linux_owned_text(name, strlen(name));
+}
+
 fdn_string linux_machine(void) {
     struct utsname name;
     if (uname(&name) != 0) {

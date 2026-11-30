@@ -313,3 +313,7 @@ test "a symbolic link is read as written and resolved to where it leads" {
         panic("cannot remove the directory")
     }
 }
+
+test "a program knows the name it was started under" {
+    expect(text.ByteLen(InvokedAs()) > 0)
+}

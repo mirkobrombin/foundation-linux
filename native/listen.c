@@ -11,6 +11,7 @@
 #include <sys/prctl.h>
 #include <sys/reboot.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
@@ -318,5 +319,45 @@ int32_t linux_local_stamp(int64_t year, int64_t month, int64_t day,
         return errno;
     }
     *seconds = (int64_t)stamp;
+    return 0;
+}
+
+/* Connects a blocking Unix stream socket to a path, or to an abstract name
+ * written with a leading '@'. Every read and write on it gives up after the
+ * given number of milliseconds; zero waits without limit. */
+int32_t linux_connect_local(const fdn_string *path, uint64_t milliseconds,
+                            int32_t *out) {
+    struct sockaddr_un address;
+    struct timeval limit;
+    socklen_t length;
+    int descriptor;
+    if (path == NULL || path->length == 0 ||
+        path->length >= sizeof(address.sun_path) ||
+        memchr(path->data, '\0', path->length) != NULL) {
+        return ENAMETOOLONG;
+    }
+    memset(&address, 0, sizeof(address));
+    address.sun_family = AF_UNIX;
+    memcpy(address.sun_path, path->data, path->length);
+    length = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + path->length);
+    if (path->data[0] == '@') {
+        address.sun_path[0] = '\0';
+    } else {
+        length += 1;
+    }
+    descriptor = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (descriptor < 0) {
+        return errno;
+    }
+    limit.tv_sec = (time_t)(milliseconds / 1000);
+    limit.tv_usec = (suseconds_t)((milliseconds % 1000) * 1000);
+    if (setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit)) != 0 ||
+        setsockopt(descriptor, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit)) != 0 ||
+        connect(descriptor, (struct sockaddr *)&address, length) != 0) {
+        const int code = errno;
+        close(descriptor);
+        return code;
+    }
+    *out = descriptor;
     return 0;
 }

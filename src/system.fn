@@ -45,6 +45,7 @@ extern c fn syncFileNative(path String) i32 as linux_sync_file
 extern c fn kernelReleaseNative() String as linux_kernel_release
 
 extern c fn machineNative() String as linux_machine
+extern c fn invokedAsNative() String as linux_invoked_as
 
 extern c fn kernelLogNative(limit u64) String as linux_kernel_log
 
@@ -230,6 +231,13 @@ fn SyncPath(path String) Result<void, Error> {
 // Returns the release of the running kernel, as `uname -r` prints it.
 fn KernelRelease() String {
     kernelReleaseNative()
+}
+
+// Returns the name this program was started under, as its caller wrote
+// it. A program installed under several names tells by it which one was
+// meant.
+fn InvokedAs() String {
+    invokedAsNative()
 }
 
 // Returns the hardware name of the machine, as `uname -m` prints it.

@@ -68,6 +68,12 @@ extern c fn localStampNative(
     &seconds i64
 ) i32 as linux_local_stamp
 
+extern c fn connectLocalNative(
+    path String,
+    milliseconds u64,
+    &descriptor i32
+) i32 as linux_connect_local
+
 fn listening(code i32, descriptor i32) Result<i32, Error> {
     if code != 0 return .Err(errorFor(code))
     .Ok(descriptor)
@@ -88,6 +94,16 @@ fn ListenLocal(path String) Result<i32, Error> {
 fn BindLocal(path String) Result<i32, Error> {
     var descriptor i32 = -1
     listening(listenLocalNative(path, 2, 0, &descriptor), descriptor)
+}
+
+// Connects to a Unix socket somebody listens on, at a path or an abstract
+// name, and returns the descriptor.
+//
+// Reads and writes on it wait, but each gives up with `NothingYet` after
+// the given number of milliseconds; zero waits without limit.
+fn ConnectLocal(path String, milliseconds u64) Result<i32, Error> {
+    var descriptor i32 = -1
+    listening(connectLocalNative(path, milliseconds, &descriptor), descriptor)
 }
 
 // Listens for TCP connections on `host:port`, `[address]:port` or, for
