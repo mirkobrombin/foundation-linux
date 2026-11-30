@@ -64,6 +64,11 @@ extern c fn descriptorStatusNative(
     &group u32
 ) i32 as linux_descriptor_status
 
+extern c fn modifiedTimeNative(
+    path String,
+    &nanoseconds i64
+) i32 as linux_modified_time
+
 extern c fn idlePriorityNative() void as linux_idle_priority
 extern c fn spaceNative(path String, &total u64, &free u64) i32 as linux_space
 
@@ -342,4 +347,13 @@ fn DescriptorStatus(descriptor i32) Result<DescriptorFacts, Error> {
     const code = descriptorStatusNative(descriptor, &mode, &size, &user, &group)
     if code != 0 return .Err(errorFor(code))
     .Ok(DescriptorFacts { Mode = mode Size = size User = user Group = group })
+}
+
+// Returns when the file a path leads to was last changed, in nanoseconds
+// since 1970 began.
+fn ModifiedTime(path String) Result<i64, Error> {
+    var nanoseconds i64 = 0
+    const code = modifiedTimeNative(path, &nanoseconds)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(nanoseconds)
 }

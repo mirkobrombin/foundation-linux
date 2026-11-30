@@ -290,3 +290,28 @@ test "files are made, inspected, renamed and removed" {
         panic("cannot remove the scratch directory")
     }
 }
+
+test "the time a file changed is read to the nanosecond" {
+    const dir = fs.CreateTempDirectory(scratch(), "linux-") else {
+        panic("no scratch directory")
+    }
+    const path = dir + "/f"
+    fs.WriteTextAtomic(path, "x", 16) else {
+        panic("cannot write")
+    }
+    const changed = ModifiedTime(path) else {
+        panic("no time")
+    }
+    expect(changed > 1600000000000000000)
+    const missing = ModifiedTime(dir + "/none")
+    expect(match missing {
+        Err(error): ErrorNumber(error) == 2
+        Ok(found): false
+    })
+    RemovePath(path) else {
+        panic("cannot remove the file")
+    }
+    RemovePath(dir) else {
+        panic("cannot remove the scratch directory")
+    }
+}

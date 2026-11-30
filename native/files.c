@@ -214,3 +214,18 @@ int32_t linux_descriptor_status(int32_t descriptor, uint32_t *mode,
     *group = (uint32_t)info.st_gid;
     return 0;
 }
+
+int32_t linux_modified_time(const fdn_string *path, int64_t *nanoseconds) {
+    char name[PATH_MAX];
+    struct stat info;
+    const int code = linux_path(path, name);
+    if (code != 0) {
+        return code;
+    }
+    if (stat(name, &info) != 0) {
+        return errno;
+    }
+    *nanoseconds = (int64_t)info.st_mtim.tv_sec * 1000000000 +
+                   (int64_t)info.st_mtim.tv_nsec;
+    return 0;
+}

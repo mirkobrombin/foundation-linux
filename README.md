@@ -9,7 +9,7 @@ Linux has.
 | Signals | `HoldTermination`, `WaitTermination`, `RequestTermination`, `WatchSignals`, `NextSignal` |
 | Mounts | `Mount`, `Unmount`, `ChangeRoot`, and the mount flag functions |
 | Devices | `Open`, `File.Control`, `MakeCharacterDevice`, `MakeBlockDevice`, `NVMeHealthLog` |
-| Files | `ReadRange`, `WriteRange`, `WriteWhole`, `HardLink`, `SymbolicLink`, `ReadLink`, `ResolvePath`, `SyncPath`, `Status`, `SameFile`, `MakeDirectory`, `Rename`, `RemovePath`, `OpenToInspect`, `CreateNew`, `DescriptorStatus`, `ChangeOwner`, `ChangeLinkOwner`, `Owner`, `FreeSpace` |
+| Files | `ReadRange`, `WriteRange`, `WriteWhole`, `HardLink`, `SymbolicLink`, `ReadLink`, `ResolvePath`, `SyncPath`, `Status`, `SameFile`, `MakeDirectory`, `Rename`, `RemovePath`, `OpenToInspect`, `CreateNew`, `DescriptorStatus`, `ModifiedTime`, `ChangeOwner`, `ChangeLinkOwner`, `Owner`, `FreeSpace` |
 | Processes | `Start`, `Reap`, `WaitFor`, `Signal`, `End`, `Alive`, `ProcessGroup`, `AdoptOrphans`, `Execute`, `RunAttached`, `RunFed`, `Process`, `User`, `Pause` |
 | Descriptors | `Poller`, `Pipe`, `OpenToRead`, `OpenToAppend`, `OpenToUpdate`, `OpenToWrite`, `OpenToReplace`, `OpenDirectory`, `ReadSome`, `WriteSome`, `DoNotWait`, `CloseDescriptor` |
 | Sockets | `ListenLocal`, `ListenInternet`, `BindLocal`, `BindInternet`, `Accept`, `ReceiveDatagram`, `WantSenders`, `LocalDatagram`, `PacketSocket`, `RouteSocket`, `Socket.Send`, `Socket.Receive`, `PeerUser` |
