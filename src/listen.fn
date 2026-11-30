@@ -1,0 +1,170 @@
+package linux
+
+import std.bytes
+
+extern c fn listenLocalNative(
+    path String,
+    kind i32,
+    backlog i32,
+    &descriptor i32
+) i32 as linux_listen_local
+
+extern c fn listenInternetNative(
+    where String,
+    kind i32,
+    backlog i32,
+    &descriptor i32
+) i32 as linux_listen_internet
+
+extern c fn listenAcceptNative(
+    descriptor i32,
+    &connection i32,
+    &process i32,
+    &user u32,
+    &group u32,
+    &known i32
+) i32 as linux_listen_accept
+
+extern c fn listenCredentialsNative(descriptor i32) i32 as linux_listen_credentials
+
+extern c fn listenReceiveNative(
+    descriptor i32,
+    data *u8,
+    limit u64,
+    &count u64,
+    &process i32,
+    &user u32,
+    &group u32,
+    &known i32
+) i32 as linux_listen_receive
+
+extern c fn adoptOrphansNative() i32 as linux_adopt_orphans
+
+extern c fn lockMemoryNative() i32 as linux_lock_memory
+
+fn listening(code i32, descriptor i32) Result<i32, Error> {
+    if code != 0 return .Err(errorFor(code))
+    .Ok(descriptor)
+}
+
+// Listens for connections on a Unix socket at a path, or on an abstract
+// name written with a leading `@`, and returns the descriptor.
+//
+// The descriptor does not wait: `Accept` reports `NothingYet` when nobody is
+// connecting, so watch it with a `Poller`.
+fn ListenLocal(path String) Result<i32, Error> {
+    var descriptor i32 = -1
+    listening(listenLocalNative(path, 1, 128, &descriptor), descriptor)
+}
+
+// Binds a Unix datagram socket to a path or an abstract name and returns
+// the descriptor.
+fn BindLocal(path String) Result<i32, Error> {
+    var descriptor i32 = -1
+    listening(listenLocalNative(path, 2, 0, &descriptor), descriptor)
+}
+
+// Listens for TCP connections on `host:port`, `[address]:port` or, for
+// every address of the machine, `:port`, and returns the descriptor.
+fn ListenInternet(where String) Result<i32, Error> {
+    var descriptor i32 = -1
+    listening(listenInternetNative(where, 1, 128, &descriptor), descriptor)
+}
+
+// Binds a UDP socket the way `ListenInternet` binds a TCP one.
+fn BindInternet(where String) Result<i32, Error> {
+    var descriptor i32 = -1
+    listening(listenInternetNative(where, 2, 0, &descriptor), descriptor)
+}
+
+// Who is at the other end of a Unix socket.
+struct Peer {
+    // Tells whether the kernel named the peer at all.
+    Known bool
+    Process i32
+    User u32
+    Group u32
+}
+
+// A connection taken from a listening socket.
+struct Accepted {
+    // Holds the descriptor of the connection, to read, write and close.
+    Descriptor i32
+    Peer Peer
+}
+
+// Takes one waiting connection from a listening descriptor.
+fn Accept(descriptor i32) Result<Accepted, Error> {
+    var connection i32 = -1
+    var process i32 = 0
+    var user u32 = 0
+    var group u32 = 0
+    var known i32 = 0
+    const code = listenAcceptNative(descriptor, &connection, &process, &user, &group, &known)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(Accepted {
+        Descriptor = connection
+        Peer = Peer { Known = known != 0 Process = process User = user Group = group }
+    })
+}
+
+// Asks a Unix datagram socket to name the sender of every datagram.
+fn WantSenders(descriptor i32) Result<void, Error> {
+    check(listenCredentialsNative(descriptor))
+}
+
+// One datagram and who sent it.
+struct Datagram {
+    Data own bytes.Bytes
+    Sender Peer
+}
+
+// Receives one datagram of at most limit bytes. Descriptors sent along
+// with it are closed.
+fn ReceiveDatagram(descriptor i32, limit u64) Result<Datagram, Error> {
+    if limit > MaxRange() return .Err(.Invalid)
+    var count u64 = 0
+    var process i32 = 0
+    var user u32 = 0
+    var group u32 = 0
+    var known i32 = 0
+    // SAFETY: `buffer` holds `limit` bytes until it is released here.
+    unsafe {
+        const buffer = bufferNative(limit)
+        const code = listenReceiveNative(
+            descriptor,
+            buffer,
+            limit,
+            &count,
+            &process,
+            &user,
+            &group,
+            &known
+        )
+        if code != 0 {
+            releaseNative(buffer)
+            return .Err(errorFor(code))
+        }
+        const copied = bytes.CopyFromRaw(buffer, count)
+        releaseNative(buffer)
+        const value = copied else {
+            return .Err(.Other(5))
+        }
+        return .Ok(Datagram {
+            Data = value
+            Sender = Peer { Known = known != 0 Process = process User = user Group = group }
+        })
+    }
+    .Err(.Invalid)
+}
+
+// Makes this process the parent of every descendant whose own parent
+// ends, so that it can collect them.
+fn AdoptOrphans() Result<void, Error> {
+    check(adoptOrphansNative())
+}
+
+// Keeps every page of this process in memory, now and later.
+fn LockMemory() Result<void, Error> {
+    check(lockMemoryNative())
+}

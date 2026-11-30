@@ -1,6 +1,6 @@
 format foundation.package/v1
 name linux
-version 0.1.4
+version 0.1.5
 language 1
 fcs strict
 source src
@@ -8,4 +8,6 @@ test_source tests
 native_source native/signals.c target linux
 native_source native/system.c target linux
 native_source native/socket.c target linux
-foreign c linux-native 0.1.4 path native abi c/v1
+native_source native/process.c target linux
+native_source native/listen.c target linux
+foreign c linux-native 0.1.5 path native abi c/v1

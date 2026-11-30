@@ -1,0 +1,448 @@
+package linux
+
+import std.bytes
+import std.format
+
+extern c fn processStartNative(
+    path String,
+    arguments String,
+    environment String,
+    directory String,
+    streams String,
+    identity String,
+    passed String,
+    passedNames String,
+    scheduling String,
+    newSession u32,
+    &process i32
+) i32 as linux_process_start
+
+extern c fn processWaitNative(
+    process i32,
+    block u32,
+    &ended i32,
+    &code i32,
+    &signalNumber i32
+) i32 as linux_process_wait
+
+extern c fn processSignalNative(process i32, number i32) i32 as linux_process_signal
+
+extern c fn processGroupNative(process i32, &group i32) i32 as linux_process_group
+
+extern c fn pollerOpenNative(&poller i32) i32 as linux_poller_open
+
+extern c fn pollerWatchNative(
+    poller i32,
+    descriptor i32,
+    token u64
+) i32 as linux_poller_watch
+
+extern c fn pollerForgetNative(poller i32, descriptor i32) i32 as linux_poller_forget
+
+extern c fn pollerWaitNative(
+    poller i32,
+    milliseconds i64,
+    &token u64,
+    &ready i32
+) i32 as linux_poller_wait
+
+extern c fn signalsWatchNative(numbers String, &descriptor i32) i32 as linux_signals_watch
+
+extern c fn signalsNextNative(
+    descriptor i32,
+    &number i32,
+    &sender i32
+) i32 as linux_signals_next
+
+extern c fn descriptorPipeNative(&reader i32, &writer i32) i32 as linux_descriptor_pipe
+
+extern c fn descriptorOpenNative(
+    path String,
+    access i32,
+    &descriptor i32
+) i32 as linux_descriptor_open
+
+extern c fn descriptorUnblockNative(descriptor i32) i32 as linux_descriptor_unblock
+
+extern c fn descriptorReadNative(
+    descriptor i32,
+    data *u8,
+    limit u64,
+    &count u64
+) i32 as linux_descriptor_read
+
+extern c fn descriptorWriteNative(
+    descriptor i32,
+    data *const u8,
+    length u64,
+    &count u64
+) i32 as linux_descriptor_write
+
+extern c fn descriptorCloseNative(descriptor i32) void as linux_descriptor_close
+
+// A program to start and the surroundings it starts in.
+struct Program {
+    // Names the executable file.
+    Path String
+    // Holds the whole argument vector, program name first, with a NUL byte
+    // after every entry.
+    Arguments String
+    // Holds the environment as `NAME=value` entries, a NUL byte after each.
+    Environment String
+    // Names the directory to start in; empty keeps the current one.
+    Directory String
+    // Give the descriptors that become standard input, output and error;
+    // a negative one stands for `/dev/null`.
+    Input i32
+    Output i32
+    Error i32
+    // Gives the descriptor of a cgroup directory to start the program in,
+    // or a negative number to start it beside its parent.
+    Cgroup i32
+    // Tells to make the program the leader of a session of its own.
+    NewSession bool
+    // Tells to run as `User` and `Group` instead of the caller, with the
+    // supplementary groups listed in `Groups` as numbers between spaces.
+    HasIdentity bool
+    User u32
+    Group u32
+    Groups String
+    // Lists the descriptors, as numbers between spaces, that the program
+    // finds from descriptor 3 on. They are announced in `LISTEN_PID`,
+    // `LISTEN_FDS` and `LISTEN_FDNAMES`, the last holding `PassedNames`.
+    Passed String
+    PassedNames String
+    // Tells to run at `Nice` instead of the caller's niceness.
+    HasNice bool
+    Nice i32
+    // Give the scheduling policy with its priority, and the I/O priority
+    // value; a negative one keeps the caller's.
+    Policy i32
+    Priority i32
+    IOPriority i32
+}
+
+// Describes a program that starts in the caller's own surroundings, with
+// no standard streams.
+fn NewProgram(path String, arguments String) Program {
+    Program {
+        Path = path + ""
+        Arguments = arguments + ""
+        Environment = ""
+        Directory = ""
+        Input = -1
+        Output = -1
+        Error = -1
+        Cgroup = -1
+        NewSession = false
+        HasIdentity = false
+        User = 0
+        Group = 0
+        Groups = ""
+        Passed = ""
+        PassedNames = ""
+        HasNice = false
+        Nice = 0
+        Policy = -1
+        Priority = 0
+        IOPriority = -1
+    }
+}
+
+fn flagNumber(value bool) String {
+    if value return "1"
+    "0"
+}
+
+// Starts a program and returns its process id. A program that cannot be
+// run, a directory that cannot be entered or an identity that cannot be
+// taken is reported here, not as an exit status.
+fn Start(program Program) Result<i32, Error> {
+    const streams = format.I32(program.Input) + " " + format.I32(program.Output) + " " +
+        format.I32(program.Error) + " " + format.I32(program.Cgroup)
+    var identity = ""
+    if program.HasIdentity {
+        identity = format.U32(program.User) + " " + format.U32(program.Group) + " " +
+            program.Groups
+    }
+    const scheduling = flagNumber(program.HasNice) + " " + format.I32(program.Nice) + " " +
+        format.I32(program.Policy) + " " + format.I32(program.Priority) + " " +
+        format.I32(program.IOPriority)
+    var session u32 = 0
+    if program.NewSession {
+        session = 1
+    }
+    var process i32 = 0
+    const code = processStartNative(
+        program.Path,
+        program.Arguments,
+        program.Environment,
+        program.Directory,
+        streams,
+        identity,
+        program.Passed,
+        program.PassedNames,
+        scheduling,
+        session,
+        &process
+    )
+    if code != 0 return .Err(errorFor(code))
+    .Ok(process)
+}
+
+// How a child process ended.
+struct Ended {
+    // Identifies the process; zero means no child has ended.
+    Process i32
+    // Holds the exit status of a program that ended by itself.
+    Code i32
+    // Holds the signal that ended the program, or zero.
+    Signal i32
+
+    // Reports whether a child was collected.
+    fn Any(self) bool {
+        self.Process > 0
+    }
+
+    // Reports whether a signal ended the program.
+    fn Signaled(self) bool {
+        self.Signal != 0
+    }
+
+    // Reports whether the program ended by itself with status zero.
+    fn Clean(self) bool {
+        self.Signal == 0 && self.Code == 0
+    }
+}
+
+fn collect(process i32, block u32) Result<Ended, Error> {
+    var ended i32 = 0
+    var code i32 = 0
+    var signalNumber i32 = 0
+    const status = processWaitNative(process, block, &ended, &code, &signalNumber)
+    if status != 0 return .Err(errorFor(status))
+    .Ok(Ended { Process = ended Code = code Signal = signalNumber })
+}
+
+// Collects one child that has ended, without waiting. The result has no
+// process when none has ended or none is left.
+fn Reap() Result<Ended, Error> {
+    collect(-1, 0)
+}
+
+// Waits for one child to end and collects it.
+//
+// It stops this thread until then: use it only where nothing else has to
+// run.
+fn WaitFor(process i32) Result<Ended, Error> {
+    collect(process, 1)
+}
+
+// Sends a signal to a process, or to a process group when the id is
+// negative. Signal zero only checks that the target is there.
+fn Signal(process i32, number i32) Result<void, Error> {
+    check(processSignalNative(process, number))
+}
+
+// Reports whether a process id names a process.
+fn Alive(process i32) bool {
+    process > 0 && processSignalNative(process, 0) == 0
+}
+
+// Returns the process group a process belongs to.
+fn ProcessGroup(process i32) Result<i32, Error> {
+    var group i32 = 0
+    const code = processGroupNative(process, &group)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(group)
+}
+
+// What a poller found.
+struct Ready {
+    // Holds the token the descriptor was watched with.
+    Token u64
+    // Tells that the time ran out with nothing to report.
+    TimedOut bool
+    // Tells that the other side went away and nothing is left to read.
+    Closed bool
+}
+
+// Watches descriptors and tells which one has something to read. It is
+// closed when its owner goes away.
+struct Poller {
+    descriptor i32
+
+    // Starts watching a descriptor; `token` comes back when it is ready.
+    fn Watch(self, descriptor i32, token u64) Result<void, Error> {
+        check(pollerWatchNative(self.descriptor, descriptor, token))
+    }
+
+    // Stops watching a descriptor. Do it before closing the descriptor.
+    fn Forget(self, descriptor i32) Result<void, Error> {
+        check(pollerForgetNative(self.descriptor, descriptor))
+    }
+
+    // Waits until a watched descriptor is ready, at most the given number
+    // of milliseconds; a negative number waits without limit.
+    //
+    // A descriptor stays ready until it is read, so each call reports one.
+    fn Wait(self, milliseconds i64) Result<Ready, Error> {
+        var token u64 = 0
+        var ready i32 = 0
+        const code = pollerWaitNative(self.descriptor, milliseconds, &token, &ready)
+        if code != 0 return .Err(errorFor(code))
+        .Ok(Ready { Token = token TimedOut = ready == 0 Closed = ready == 2 })
+    }
+
+    fn drop(&self) void {
+        descriptorCloseNative(self.descriptor)
+        self.descriptor = -1
+    }
+}
+
+// Creates a poller that watches nothing yet.
+fn NewPoller() Result<own Poller, Error> {
+    var descriptor i32 = -1
+    const code = pollerOpenNative(&descriptor)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(own Poller { descriptor = descriptor })
+}
+
+// A signal taken from a watch.
+struct Arrived {
+    // Holds the signal number; zero means none was waiting.
+    Number i32
+    // Identifies the process that sent it, when the kernel knows.
+    Sender i32
+}
+
+// Holds back the listed signals, numbers between spaces, for the whole
+// process, and returns a descriptor that is ready to read when one arrives.
+//
+// Call it at the start of `main`, before the first `spawn`: threads created
+// later inherit the blocked signals, so only `NextSignal` sees them.
+fn WatchSignals(numbers String) Result<i32, Error> {
+    var descriptor i32 = -1
+    const code = signalsWatchNative(numbers, &descriptor)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(descriptor)
+}
+
+// Takes one signal that arrived on a watch, without waiting.
+fn NextSignal(descriptor i32) Result<Arrived, Error> {
+    var number i32 = 0
+    var sender i32 = 0
+    const code = signalsNextNative(descriptor, &number, &sender)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(Arrived { Number = number Sender = sender })
+}
+
+// The two ends of a pipe: what is written to `Writer` is read from
+// `Reader`.
+struct PipeEnds {
+    Reader i32
+    Writer i32
+}
+
+// Creates a pipe. Neither end is handed to a started program unless it is
+// named in the `Program`.
+fn Pipe() Result<PipeEnds, Error> {
+    var reader i32 = -1
+    var writer i32 = -1
+    const code = descriptorPipeNative(&reader, &writer)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(PipeEnds { Reader = reader Writer = writer })
+}
+
+fn openDescriptor(path String, access i32) Result<i32, Error> {
+    var descriptor i32 = -1
+    const code = descriptorOpenNative(path, access, &descriptor)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(descriptor)
+}
+
+// Opens a file to read and returns its descriptor.
+fn OpenToRead(path String) Result<i32, Error> {
+    openDescriptor(path, 0)
+}
+
+// Opens a file to add to its end, creating it, and returns its descriptor.
+fn OpenToAppend(path String) Result<i32, Error> {
+    openDescriptor(path, 1)
+}
+
+// Opens a file or device to read and write and returns its descriptor.
+fn OpenToUpdate(path String) Result<i32, Error> {
+    openDescriptor(path, 2)
+}
+
+// Opens a directory and returns its descriptor, as `Program.Cgroup` takes.
+fn OpenDirectory(path String) Result<i32, Error> {
+    openDescriptor(path, 3)
+}
+
+// Makes reads of a descriptor return at once when nothing is there.
+fn DoNotWait(descriptor i32) Result<void, Error> {
+    check(descriptorUnblockNative(descriptor))
+}
+
+// Reports whether an error means that nothing is there to read yet.
+fn NothingYet(error Error) bool {
+    match error {
+        Other(code): code == 11
+        _: false
+    }
+}
+
+// Reads what a descriptor has, at most limit bytes. No bytes and no error
+// mean the stream ended; `NothingYet` tells the error of an empty one.
+fn ReadSome(descriptor i32, limit u64) Result<own bytes.Bytes, Error> {
+    if limit > MaxRange() return .Err(.Invalid)
+    var count u64 = 0
+    // SAFETY: `buffer` holds `limit` bytes until it is released here.
+    unsafe {
+        const buffer = bufferNative(limit)
+        const code = descriptorReadNative(descriptor, buffer, limit, &count)
+        if code != 0 {
+            releaseNative(buffer)
+            return .Err(errorFor(code))
+        }
+        const copied = bytes.CopyFromRaw(buffer, count)
+        releaseNative(buffer)
+        const value = copied else {
+            return .Err(.Other(5))
+        }
+        return .Ok(value)
+    }
+    .Err(.Invalid)
+}
+
+// Writes bytes to a descriptor and returns how many it took.
+fn WriteSome(descriptor i32, data bytes.Bytes) Result<u64, Error> {
+    const size = data.Len() else {
+        return .Err(.Invalid)
+    }
+    if size > MaxRange() return .Err(.Invalid)
+    var count u64 = 0
+    // SAFETY: `buffer` holds `size` bytes until it is released here.
+    unsafe {
+        const buffer = bufferNative(size)
+        const filled = data.CopyToRaw(buffer, size)
+        var code i32 = 22
+        match filled {
+            Ok: {
+                code = descriptorWriteNative(descriptor, buffer, size, &count)
+            }
+            Err(error): {}
+        }
+        releaseNative(buffer)
+        if code != 0 return .Err(errorFor(code))
+        return .Ok(count)
+    }
+    .Err(.Invalid)
+}
+
+// Closes a descriptor opened by this package.
+fn CloseDescriptor(descriptor i32) void {
+    descriptorCloseNative(descriptor)
+}

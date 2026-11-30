@@ -6,13 +6,14 @@ Linux has.
 
 | Area | Functions |
 | --- | --- |
-| Signals | `HoldTermination`, `WaitTermination`, `RequestTermination` |
+| Signals | `HoldTermination`, `WaitTermination`, `RequestTermination`, `WatchSignals`, `NextSignal` |
 | Mounts | `Mount`, `Unmount`, `ChangeRoot`, and the mount flag functions |
 | Devices | `Open`, `File.Control`, `MakeCharacterDevice`, `MakeBlockDevice`, `NVMeHealthLog` |
-| Files | `ReadRange`, `WriteRange`, `WriteWhole`, `HardLink`, `SymbolicLink`, `SyncPath`, `Status`, `SameFile`, `ChangeOwner`, `ChangeLinkOwner`, `Owner`, `FreeSpace` |
-| Processes | `Execute`, `RunAttached`, `RunFed`, `Process`, `User`, `Pause` |
-| Sockets | `LocalDatagram`, `PacketSocket`, `RouteSocket`, `Socket.Send`, `Socket.Receive`, `PeerUser` |
-| System | `Restart`, `PowerOff`, `LoadModule`, `KernelRelease`, `Machine`, `KernelLog`, `Sync` |
+| Files | `ReadRange`, `WriteRange`, `WriteWhole`, `HardLink`, `SymbolicLink`, `ReadLink`, `ResolvePath`, `SyncPath`, `Status`, `SameFile`, `ChangeOwner`, `ChangeLinkOwner`, `Owner`, `FreeSpace` |
+| Processes | `Start`, `Reap`, `WaitFor`, `Signal`, `Alive`, `ProcessGroup`, `AdoptOrphans`, `Execute`, `RunAttached`, `RunFed`, `Process`, `User`, `Pause` |
+| Descriptors | `Poller`, `Pipe`, `OpenToRead`, `OpenToAppend`, `OpenToUpdate`, `OpenDirectory`, `ReadSome`, `WriteSome`, `DoNotWait`, `CloseDescriptor` |
+| Sockets | `ListenLocal`, `ListenInternet`, `BindLocal`, `BindInternet`, `Accept`, `ReceiveDatagram`, `WantSenders`, `LocalDatagram`, `PacketSocket`, `RouteSocket`, `Socket.Send`, `Socket.Receive`, `PeerUser` |
+| System | `Restart`, `PowerOff`, `LoadModule`, `LockMemory`, `KernelRelease`, `Machine`, `KernelLog`, `Sync` |
 
 Failures come back as `Error`, which names the common kernel errors and carries the number of any
 other. `Describe` turns one into a sentence.

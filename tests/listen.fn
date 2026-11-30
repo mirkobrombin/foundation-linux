@@ -1,0 +1,185 @@
+package linux
+
+import std.bytes
+import std.fs
+import std.text
+
+test "a Unix listener accepts a connection and names its peer" {
+    const dir = fs.CreateTempDirectory(scratch(), "linux-") else {
+        panic("cannot create a directory")
+    }
+    const path = dir + "/control.sock"
+    const listener = ListenLocal(path) else {
+        panic("cannot listen")
+    }
+    const nobody = Accept(listener)
+    match nobody {
+        Ok(found): panic("accepted with nobody connecting")
+        Err(error): expect(NothingYet(error))
+    }
+    const opened = NewPoller() else {
+        panic("cannot create a poller")
+    }
+    const poller = opened
+    poller.Watch(listener, 7) else {
+        panic("cannot watch the listener")
+    }
+    var client = NewProgram(
+        "/bin/sh",
+        "sh\0-c\0exec python3 -c 'import socket,sys;s=socket.socket(socket.AF_UNIX);" +
+        "s.connect(sys.argv[1]);s.sendall(b\"status x\\n\");print(s.recv(64).decode())' " +
+        path + "\0"
+    )
+    const ends = Pipe() else {
+        panic("cannot create a pipe")
+    }
+    client.Output = ends.Writer
+    const process = Start(client) else {
+        panic("cannot start the client")
+    }
+    CloseDescriptor(ends.Writer)
+    const ready = poller.Wait(10000) else {
+        panic("cannot wait")
+    }
+    expect(ready.Token == 7 && !ready.TimedOut)
+    const accepted = Accept(listener) else {
+        panic("cannot accept")
+    }
+    expect(accepted.Peer.Known && accepted.Peer.Process == process)
+    expect(accepted.Peer.User == User())
+    expect(drainedOnce(accepted.Descriptor) == "status x\n")
+    const put = WriteSome(accepted.Descriptor, bytes.FromText("ok")) else {
+        panic("cannot answer")
+    }
+    expect(put == 2)
+    CloseDescriptor(accepted.Descriptor)
+    expect(drained(ends.Reader) == "ok\n")
+    CloseDescriptor(ends.Reader)
+    const ended = WaitFor(process) else {
+        panic("cannot wait for the client")
+    }
+    expect(ended.Clean())
+    CloseDescriptor(listener)
+    fs.RemoveTree(dir, 16, 16) else {
+        panic("cannot remove the directory")
+    }
+}
+
+test "a datagram arrives with its sender, on a path and on an abstract name" {
+    const dir = fs.CreateTempDirectory(scratch(), "linux-") else {
+        panic("cannot create a directory")
+    }
+    const path = dir + "/notify.sock"
+    const bound = BindLocal(path) else {
+        panic("cannot bind")
+    }
+    WantSenders(bound) else {
+        panic("cannot ask for senders")
+    }
+    const abstract = BindLocal("@linux-test-" + text.Copy(baseOf(dir))) else {
+        panic("cannot bind an abstract name")
+    }
+    const sender = Start(
+        NewProgram(
+            "/bin/sh",
+            "sh\0-c\0exec python3 -c 'import socket,sys;s=socket.socket(socket.AF_UNIX," +
+            "socket.SOCK_DGRAM);s.sendto(b\"READY=1\\nSTATUS=up\",sys.argv[1]);" +
+            "s.sendto(b\"hi\",chr(0)+sys.argv[2][1:])' " + path + " @linux-test-" +
+            baseOf(dir) + "\0"
+        )
+    ) else {
+        panic("cannot start the sender")
+    }
+    const ended = WaitFor(sender) else {
+        panic("cannot wait for the sender")
+    }
+    expect(ended.Clean())
+    const first = ReceiveDatagram(bound, 8192) else {
+        panic("no datagram")
+    }
+    const message = first.Data.Text() else {
+        panic("not text")
+    }
+    expect(message == "READY=1\nSTATUS=up")
+    expect(first.Sender.Known && first.Sender.Process == sender && first.Sender.User == User())
+    const second = ReceiveDatagram(abstract, 64) else {
+        panic("no datagram on the abstract name")
+    }
+    const greeting = second.Data.Text() else {
+        panic("not text")
+    }
+    expect(greeting == "hi" && !second.Sender.Known)
+    const empty = ReceiveDatagram(bound, 64)
+    match empty {
+        Ok(found): panic("received with nothing sent")
+        Err(error): expect(NothingYet(error))
+    }
+    CloseDescriptor(bound)
+    CloseDescriptor(abstract)
+    fs.RemoveTree(dir, 16, 16) else {
+        panic("cannot remove the directory")
+    }
+}
+
+fn baseOf(path String) String {
+    var index = text.ByteLen(path)
+    var cut u64 = 0
+    while index > 0 {
+        index -= 1
+        const piece = text.Slice(path, index, index + 1) else {
+            return text.Copy(path)
+        }
+        if piece == "/" {
+            cut = index + 1
+            index = 0
+        }
+    }
+    const tail = text.Slice(path, cut, text.ByteLen(path)) else {
+        return text.Copy(path)
+    }
+    tail
+}
+
+test "an internet listener accepts on a port and refuses a bad address" {
+    const listener = ListenInternet("127.0.0.1:47391") else {
+        panic("cannot listen on the loopback")
+    }
+    const client = Start(
+        NewProgram(
+            "/bin/sh",
+            "sh\0-c\0exec python3 -c 'import socket;s=socket.create_connection((\"127.0.0.1\"," +
+            "47391));s.sendall(b\"tcp\")'\0"
+        )
+    ) else {
+        panic("cannot start the client")
+    }
+    const ended = WaitFor(client) else {
+        panic("cannot wait for the client")
+    }
+    expect(ended.Clean())
+    const accepted = Accept(listener) else {
+        panic("cannot accept")
+    }
+    expect(drainedOnce(accepted.Descriptor) == "tcp")
+    CloseDescriptor(accepted.Descriptor)
+    CloseDescriptor(listener)
+    const every = ListenInternet(":47392") else {
+        panic("cannot listen on every address")
+    }
+    CloseDescriptor(every)
+    const datagrams = BindInternet("127.0.0.1:47393") else {
+        panic("cannot bind a datagram port")
+    }
+    CloseDescriptor(datagrams)
+    const bad = ListenInternet("nowhere")
+    match bad {
+        Ok(found): panic("listened on a bad address")
+        Err(error): match error {
+            Invalid: pass()
+            _: panic("a bad address is invalid")
+        }
+    }
+    AdoptOrphans() else {
+        panic("cannot adopt orphans")
+    }
+}

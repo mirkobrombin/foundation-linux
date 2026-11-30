@@ -1,0 +1,259 @@
+package linux
+
+import std.bytes
+import std.format
+
+fn shell(script String) Program {
+    NewProgram("/bin/sh", "sh\0-c\0" + script + "\0")
+}
+
+// Reads a descriptor until the stream ends and returns what came as text.
+fn drained(descriptor i32) String {
+    var out = ""
+    var more = true
+    while more {
+        const chunk = ReadSome(descriptor, 4096) else {
+            panic("cannot read the descriptor")
+        }
+        const size = chunk.Len() else {
+            panic("no length")
+        }
+        if size == 0 {
+            more = false
+        } else {
+            const piece = chunk.Text() else {
+                panic("not text")
+            }
+            out += piece
+        }
+    }
+    out
+}
+
+// Runs a script and returns what it printed on both streams.
+fn printed($program Program) String {
+    const ends = Pipe() else {
+        panic("cannot create a pipe")
+    }
+    var ready = program
+    ready.Output = ends.Writer
+    ready.Error = ends.Writer
+    const process = Start(ready) else {
+        panic("cannot start the program")
+    }
+    CloseDescriptor(ends.Writer)
+    const out = drained(ends.Reader)
+    CloseDescriptor(ends.Reader)
+    const ended = WaitFor(process) else {
+        panic("cannot wait for the program")
+    }
+    expect(ended.Process == process)
+    out
+}
+
+test "a program ends with its status and a signal ends it by name" {
+    const process = Start(shell("exit 7")) else {
+        panic("cannot start a shell")
+    }
+    const ended = WaitFor(process) else {
+        panic("cannot wait")
+    }
+    expect(ended.Any() && ended.Process == process)
+    expect(ended.Code == 7 && !ended.Signaled() && !ended.Clean())
+    var waiting = NewProgram("/bin/sleep", "sleep\030\0")
+    waiting.NewSession = true
+    const sleeper = Start(waiting) else {
+        panic("cannot start sleep")
+    }
+    expect(Alive(sleeper))
+    const group = ProcessGroup(sleeper) else {
+        panic("no process group")
+    }
+    expect(group == sleeper)
+    Signal(sleeper, 15) else {
+        panic("cannot signal")
+    }
+    const killed = WaitFor(sleeper) else {
+        panic("cannot wait")
+    }
+    expect(killed.Signaled() && killed.Signal == 15 && killed.Code == 0)
+    expect(!Alive(sleeper))
+    const clean = Start(shell("exit 0")) else {
+        panic("cannot start a shell")
+    }
+    const done = WaitFor(clean) else {
+        panic("cannot wait")
+    }
+    expect(done.Clean())
+}
+
+test "a program gets its directory, environment and both streams" {
+    var program = shell("echo out; echo err >&2; pwd; echo $FOO-$BAR; cat")
+    program.Directory = "/"
+    program.Environment = "FOO=bar\0BAR=two words\0"
+    expect(printed($program) == "out\nerr\n/\nbar-two words\n")
+}
+
+test "what cannot start is an error, not an exit status" {
+    const missing = Start(NewProgram("/definitely/not/here", "x\0"))
+    match missing {
+        Ok(process): panic("started a missing program")
+        Err(error): match error {
+            NotFound: pass()
+            _: panic("a missing program is not found")
+        }
+    }
+    var lost = shell("exit 0")
+    lost.Directory = "/definitely/not/here"
+    const nowhere = Start(lost)
+    match nowhere {
+        Ok(process): panic("started in a missing directory")
+        Err(error): match error {
+            NotFound: pass()
+            _: panic("a missing directory is not found")
+        }
+    }
+    const none = Reap() else {
+        panic("cannot look for children")
+    }
+    expect(!none.Any())
+}
+
+test "passed descriptors arrive from 3 on and are announced" {
+    const extra = Pipe() else {
+        panic("cannot create a pipe")
+    }
+    const other = Pipe() else {
+        panic("cannot create a pipe")
+    }
+    var program = shell(
+        "echo $LISTEN_FDS $LISTEN_FDNAMES; [ \"$LISTEN_PID\" = \"$$\" ] && echo mine; " +
+        "echo first >&3; echo second >&4"
+    )
+    program.Passed = format.I32(extra.Writer) + " " + format.I32(other.Writer)
+    program.PassedNames = "a.socket:b.socket"
+    expect(printed($program) == "2 a.socket:b.socket\nmine\n")
+    CloseDescriptor(extra.Writer)
+    CloseDescriptor(other.Writer)
+    expect(drained(extra.Reader) == "first\n")
+    expect(drained(other.Reader) == "second\n")
+    CloseDescriptor(extra.Reader)
+    CloseDescriptor(other.Reader)
+}
+
+test "a new session, a niceness and no stray descriptors" {
+    const stray = Pipe() else {
+        panic("cannot create a pipe")
+    }
+    var program = shell(
+        "read -r line < /proc/$$/stat; set -- $line; [ \"$6\" = \"$$\" ] && echo leader; " +
+        "echo nice ${19}; ls /proc/$$/fd | tr '\\n' ' '"
+    )
+    program.NewSession = true
+    program.HasNice = true
+    program.Nice = 7
+    const out = printed($program)
+    CloseDescriptor(stray.Reader)
+    CloseDescriptor(stray.Writer)
+    expect(out == "leader\nnice 7\n0 1 2 ")
+}
+
+test "an identity that may not be taken is refused" {
+    if User() == 0 return
+    var program = shell("exit 0")
+    program.HasIdentity = true
+    program.User = User()
+    program.Group = 0
+    const refused = Start(program)
+    match refused {
+        Ok(process): panic("took an identity without the right to")
+        Err(error): match error {
+            Permission: pass()
+            _: panic("a refused identity is a permission error")
+        }
+    }
+}
+
+test "a poller reports a child signal, a readable pipe, a closed one and a timeout" {
+    const signals = WatchSignals("17") else {
+        panic("cannot watch signals")
+    }
+    const opened = NewPoller() else {
+        panic("cannot create a poller")
+    }
+    const poller = opened
+    poller.Watch(signals, 1) else {
+        panic("cannot watch the signals")
+    }
+    const idle = poller.Wait(30) else {
+        panic("cannot wait")
+    }
+    expect(idle.TimedOut)
+    const process = Start(shell("exit 3")) else {
+        panic("cannot start a shell")
+    }
+    const woke = poller.Wait(5000) else {
+        panic("cannot wait")
+    }
+    expect(!woke.TimedOut && woke.Token == 1 && !woke.Closed)
+    const arrived = NextSignal(signals) else {
+        panic("cannot take the signal")
+    }
+    expect(arrived.Number == 17)
+    const drainedSignal = NextSignal(signals) else {
+        panic("cannot look for a signal")
+    }
+    expect(drainedSignal.Number == 0)
+    const ended = Reap() else {
+        panic("cannot reap")
+    }
+    expect(ended.Process == process && ended.Code == 3)
+    const ends = Pipe() else {
+        panic("cannot create a pipe")
+    }
+    DoNotWait(ends.Reader) else {
+        panic("cannot stop waiting")
+    }
+    poller.Watch(ends.Reader, 2) else {
+        panic("cannot watch the pipe")
+    }
+    const empty = ReadSome(ends.Reader, 16)
+    match empty {
+        Ok(data): panic("read from an empty pipe")
+        Err(error): expect(NothingYet(error))
+    }
+    const hello = bytes.FromText("hello")
+    const put = WriteSome(ends.Writer, hello) else {
+        panic("cannot write")
+    }
+    expect(put == 5)
+    const readable = poller.Wait(5000) else {
+        panic("cannot wait")
+    }
+    expect(readable.Token == 2 && !readable.Closed && !readable.TimedOut)
+    expect(drainedOnce(ends.Reader) == "hello")
+    CloseDescriptor(ends.Writer)
+    const closed = poller.Wait(5000) else {
+        panic("cannot wait")
+    }
+    expect(closed.Token == 2 && closed.Closed)
+    poller.Forget(ends.Reader) else {
+        panic("cannot forget the pipe")
+    }
+    CloseDescriptor(ends.Reader)
+    const quiet = poller.Wait(30) else {
+        panic("cannot wait")
+    }
+    expect(quiet.TimedOut)
+    CloseDescriptor(signals)
+}
+
+fn drainedOnce(descriptor i32) String {
+    const chunk = ReadSome(descriptor, 64) else {
+        panic("cannot read")
+    }
+    const piece = chunk.Text() else {
+        panic("not text")
+    }
+    piece
+}
