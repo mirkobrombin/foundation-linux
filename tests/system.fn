@@ -255,3 +255,61 @@ test "a route socket opens without privileges" {
         Err(error): fail("no route socket")
     }
 }
+
+test "a symbolic link is read as written and resolved to where it leads" {
+    const dir = fs.CreateTempDirectory(scratch(), "linux-") else {
+        panic("cannot create a directory")
+    }
+    fs.WriteTextAtomic(dir + "/real", "ok", 16) else {
+        panic("cannot write a file")
+    }
+    SymbolicLink("real", dir + "/near") else {
+        panic("cannot link")
+    }
+    SymbolicLink("/dev/null", dir + "/masked") else {
+        panic("cannot link")
+    }
+    SymbolicLink("../nowhere/else", dir + "/dangling") else {
+        panic("cannot link")
+    }
+    const near = ReadLink(dir + "/near") else {
+        panic("cannot read the link")
+    }
+    expect(near == "real")
+    const dangling = ReadLink(dir + "/dangling") else {
+        panic("cannot read a dangling link")
+    }
+    expect(dangling == "../nowhere/else")
+    const plain = ReadLink(dir + "/real")
+    match plain {
+        Ok(target): panic("a regular file is not a link")
+        Err(error): {}
+    }
+    const masked = ResolvePath(dir + "/masked") else {
+        panic("cannot resolve the link")
+    }
+    expect(masked == "/dev/null")
+    const resolved = ResolvePath(dir + "/near") else {
+        panic("cannot resolve the link")
+    }
+    const direct = ResolvePath(dir + "/real") else {
+        panic("cannot resolve a file")
+    }
+    expect(resolved == direct)
+    const broken = ResolvePath(dir + "/dangling")
+    match broken {
+        Ok(path): panic("a dangling link leads nowhere")
+        Err(error): {}
+    }
+    const link = LinkStatus(dir + "/near") else {
+        panic("cannot look at the link")
+    }
+    expect(link.IsSymbolicLink())
+    const through = Status(dir + "/near") else {
+        panic("cannot look through the link")
+    }
+    expect(!through.IsSymbolicLink() && through.IsRegular())
+    fs.RemoveTree(dir, 16, 16) else {
+        panic("cannot remove the directory")
+    }
+}

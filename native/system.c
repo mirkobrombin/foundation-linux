@@ -5,6 +5,7 @@
 #include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/klog.h>
@@ -249,6 +250,44 @@ static fdn_string linux_owned_text(const char *source, size_t length) {
     value.length = length;
     value.owned = 1;
     return value;
+}
+
+/* Returns where a symbolic link points, or the empty text with a code. */
+fdn_string linux_read_link(const fdn_string *path, int32_t *code) {
+    char name[LINUX_TEXT];
+    char target[LINUX_TEXT];
+    ssize_t length;
+    *code = 0;
+    if (linux_text(path, name, sizeof(name)) != 0) {
+        *code = ENAMETOOLONG;
+        return fdn_string_static("", 0);
+    }
+    length = readlink(name, target, sizeof(target));
+    if (length < 0) {
+        *code = errno;
+        return fdn_string_static("", 0);
+    }
+    if ((size_t)length >= sizeof(target)) {
+        *code = ENAMETOOLONG;
+        return fdn_string_static("", 0);
+    }
+    return linux_owned_text(target, (size_t)length);
+}
+
+/* Returns the path with every symbolic link followed. */
+fdn_string linux_resolve_path(const fdn_string *path, int32_t *code) {
+    char name[LINUX_TEXT];
+    char resolved[PATH_MAX];
+    *code = 0;
+    if (linux_text(path, name, sizeof(name)) != 0) {
+        *code = ENAMETOOLONG;
+        return fdn_string_static("", 0);
+    }
+    if (realpath(name, resolved) == NULL) {
+        *code = errno;
+        return fdn_string_static("", 0);
+    }
+    return linux_owned_text(resolved, strlen(resolved));
 }
 
 fdn_string linux_kernel_release(void) {

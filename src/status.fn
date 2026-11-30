@@ -47,6 +47,11 @@ struct FileStatus {
         self.kind() == 16384
     }
 
+    // Reports whether this is a symbolic link; only `LinkStatus` can see one.
+    fn IsSymbolicLink(self) bool {
+        self.kind() == 40960
+    }
+
     // Reports whether this is a regular file.
     fn IsRegular(self) bool {
         self.kind() == 32768
@@ -91,6 +96,30 @@ fn Status(path String) Result<FileStatus, Error> {
 // Reports on the path itself, without following a final symbolic link.
 fn LinkStatus(path String) Result<FileStatus, Error> {
     status(path, 0)
+}
+
+extern c fn readLinkNative(path String, &code i32) String as linux_read_link
+
+extern c fn resolvePathNative(
+    path String,
+    &code i32
+) String as linux_resolve_path
+
+// Returns where a symbolic link points, as written in the link.
+fn ReadLink(path String) Result<String, Error> {
+    var code i32 = 0
+    const target = readLinkNative(path, &code)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(target)
+}
+
+// Returns the absolute path a path leads to once every symbolic link on the
+// way is followed. The file must exist.
+fn ResolvePath(path String) Result<String, Error> {
+    var code i32 = 0
+    const resolved = resolvePathNative(path, &code)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(resolved)
 }
 
 extern c fn fileNumberNative(path String, &number u64) i32 as linux_file_number
