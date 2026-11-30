@@ -200,3 +200,15 @@ test "an error gives back the errno value a protocol carries" {
     expect(ErrorNumber(errorFor(24)) == 24)
     expect(ErrorNumber(errorFor(123)) == 123)
 }
+
+test "errno values read as the C library words them" {
+    expect(ErrorText(2) == "no such file or directory")
+    expect(ErrorText(1) == "operation not permitted")
+    expect(ErrorText(13) == "permission denied")
+    expect(ErrorText(22) == "invalid argument")
+    expect(ErrorText(133) == "memory page has hardware error")
+    expect(ErrorText(0) == "errno 0")
+    expect(ErrorText(-4) == "errno -4")
+    expect(ErrorText(4000) == "errno 4000")
+    expect(ErrorText(ErrorNumber(.NotFound)) == "no such file or directory")
+}
