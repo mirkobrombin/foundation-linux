@@ -220,3 +220,38 @@ test "a file system reports room and a file keeps its owner when asked" {
         panic("cannot remove the directory")
     }
 }
+
+test "a Unix datagram socket talks to a peer bound to a path" {
+    const dir = fs.CreateTempDirectory(scratch(), "linux-") else {
+        panic("cannot create a directory")
+    }
+    const left = LocalDatagram(dir + "/left", dir + "/left") else {
+        panic("cannot open a socket connected to itself")
+    }
+    left.Send(bytes.FromText("ping")) else {
+        panic("cannot send")
+    }
+    const got = left.Receive(64, 1000) else {
+        panic("nothing arrived")
+    }
+    const content = got.Text() else {
+        panic("not a text")
+    }
+    expect(content == "ping")
+    const silent = left.Receive(64, 50)
+    match silent {
+        Ok(data): fail("a datagram out of nowhere")
+        Err(error): expect(TimedOut(error))
+    }
+    fs.RemoveTree(dir, 16, 16) else {
+        panic("cannot remove the directory")
+    }
+}
+
+test "a route socket opens without privileges" {
+    const route = RouteSocket()
+    match route {
+        Ok(socket): pass()
+        Err(error): fail("no route socket")
+    }
+}

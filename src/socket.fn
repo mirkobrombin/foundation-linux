@@ -1,0 +1,170 @@
+package linux
+
+import std.bytes
+
+extern c fn socketOpenNative(kind i32) i32 as linux_socket_open
+
+extern c fn socketCloseNative(descriptor i32) void as linux_socket_close
+
+extern c fn socketBindLocalNative(
+    descriptor i32,
+    path String
+) i32 as linux_socket_bind_local
+
+extern c fn socketConnectLocalNative(
+    descriptor i32,
+    path String
+) i32 as linux_socket_connect_local
+
+extern c fn socketBindPacketNative(
+    descriptor i32,
+    interfaceIndex i32
+) i32 as linux_socket_bind_packet
+
+extern c fn socketBindRouteNative(descriptor i32) i32 as linux_socket_bind_route
+
+extern c fn socketSendNative(
+    descriptor i32,
+    kind i32,
+    interfaceIndex i32,
+    data *const u8,
+    length u64
+) i32 as linux_socket_send
+
+extern c fn socketReceiveNative(
+    descriptor i32,
+    data *u8,
+    limit u64,
+    wait u64,
+    &count u64
+) i32 as linux_socket_receive
+
+// A datagram socket of a kind the standard library does not open: a Unix
+// one, a packet one bound to an interface, or a route netlink one. It is
+// closed when its owner goes away.
+struct Socket {
+    descriptor i32
+    kind i32
+    interfaceIndex i32
+
+    // Sends one datagram: to the peer of a Unix socket, to the kernel on a
+    // route socket, to every station of the interface on a packet socket.
+    fn Send(self, data bytes.Bytes) Result<void, Error> {
+        const size = data.Len() else {
+            return .Err(.Invalid)
+        }
+        if size > MaxRange() return .Err(.Invalid)
+        // SAFETY: `buffer` holds `size` bytes until it is released here.
+        unsafe {
+            const buffer = bufferNative(size)
+            const filled = data.CopyToRaw(buffer, size)
+            var code i32 = 22
+            match filled {
+                Ok: {
+                    code = socketSendNative(
+                        self.descriptor,
+                        self.kind,
+                        self.interfaceIndex,
+                        buffer,
+                        size
+                    )
+                }
+                Err(error): {}
+            }
+            releaseNative(buffer)
+            return check(code)
+        }
+        .Err(.Invalid)
+    }
+
+    // Waits up to the given milliseconds for one datagram and returns at
+    // most limit bytes of it. No datagram in time is reported as an error
+    // that `TimedOut` recognizes.
+    fn Receive(
+        self,
+        limit u64,
+        milliseconds u64
+    ) Result<own bytes.Bytes, Error> {
+        if limit == 0 || limit > MaxRange() return .Err(.Invalid)
+        var count u64 = 0
+        // SAFETY: `buffer` holds `limit` bytes until it is released here.
+        unsafe {
+            const buffer = bufferNative(limit)
+            const code = socketReceiveNative(
+                self.descriptor,
+                buffer,
+                limit,
+                milliseconds,
+                &count
+            )
+            if code != 0 {
+                releaseNative(buffer)
+                return .Err(errorFor(code))
+            }
+            const copied = bytes.CopyFromRaw(buffer, count)
+            releaseNative(buffer)
+            const value = copied else {
+                return .Err(.Other(5))
+            }
+            return .Ok(value)
+        }
+        .Err(.Invalid)
+    }
+
+    fn drop(&self) void {
+        socketCloseNative(self.descriptor)
+        self.descriptor = -1
+    }
+}
+
+// Reports whether an error means that nothing arrived in time.
+fn TimedOut(error Error) bool {
+    match error {
+        Other(code): code == 110
+        _: false
+    }
+}
+
+fn openSocket(kind i32, interfaceIndex i32) Result<own Socket, Error> {
+    const descriptor = socketOpenNative(kind)
+    if descriptor < 0 return .Err(errorFor(-descriptor))
+    .Ok(own Socket {
+        descriptor = descriptor
+        kind = kind
+        interfaceIndex = interfaceIndex
+    })
+}
+
+// Opens a Unix datagram socket bound to a path of its own and connected to
+// the path of a peer, as control sockets of daemons expect.
+fn LocalDatagram(path String, peer String) Result<own Socket, Error> {
+    const socket = openSocket(1, 0) else error {
+        return .Err(error)
+    }
+    const bound = socketBindLocalNative(socket.descriptor, path)
+    if bound != 0 return .Err(errorFor(bound))
+    const connected = socketConnectLocalNative(socket.descriptor, peer)
+    if connected != 0 return .Err(errorFor(connected))
+    .Ok(socket)
+}
+
+// Opens a socket that sends and receives IPv4 packets, without their link
+// header, on one network interface.
+fn PacketSocket(interfaceIndex i32) Result<own Socket, Error> {
+    const socket = openSocket(2, interfaceIndex) else error {
+        return .Err(error)
+    }
+    const bound = socketBindPacketNative(socket.descriptor, interfaceIndex)
+    if bound != 0 return .Err(errorFor(bound))
+    .Ok(socket)
+}
+
+// Opens a route netlink socket, to configure addresses and routes.
+fn RouteSocket() Result<own Socket, Error> {
+    const socket = openSocket(3, 0) else error {
+        return .Err(error)
+    }
+    const bound = socketBindRouteNative(socket.descriptor)
+    if bound != 0 return .Err(errorFor(bound))
+    .Ok(socket)
+}

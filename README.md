@@ -11,7 +11,7 @@ Linux has.
 | Devices | `Open`, `File.Control`, `MakeCharacterDevice`, `MakeBlockDevice`, `NVMeHealthLog` |
 | Files | `ReadRange`, `WriteRange`, `WriteWhole`, `HardLink`, `SymbolicLink`, `SyncPath`, `Status`, `SameFile`, `ChangeOwner`, `ChangeLinkOwner`, `Owner`, `FreeSpace` |
 | Processes | `Execute`, `RunAttached`, `RunFed`, `Process`, `User`, `Pause` |
-| Sockets | `PeerUser` |
+| Sockets | `LocalDatagram`, `PacketSocket`, `RouteSocket`, `Socket.Send`, `Socket.Receive`, `PeerUser` |
 | System | `Restart`, `PowerOff`, `LoadModule`, `KernelRelease`, `Machine`, `KernelLog`, `Sync` |
 
 Failures come back as `Error`, which names the common kernel errors and carries the number of any
