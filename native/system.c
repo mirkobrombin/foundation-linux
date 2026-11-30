@@ -10,6 +10,7 @@
 #include <sys/klog.h>
 #include <sys/mount.h>
 #include <sys/reboot.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/sysmacros.h>
@@ -535,6 +536,152 @@ int32_t linux_run_attached(const fdn_string *path, const fdn_string *arguments) 
         return 128 + WTERMSIG(status);
     }
     return WEXITSTATUS(status);
+}
+
+/* Runs a program, feeds it input on standard input and collects standard
+ * output followed by standard error, at most limit bytes. arguments is the
+ * argument vector as NUL terminated entries. Returns storage to be released
+ * with linux_release and sets *exit_status to the exit status or 128 plus
+ * the signal number. Returns NULL and sets *status on error. The input must
+ * fit a pipe buffer, since it is written before any output is read. */
+uint8_t *linux_run_fed(const fdn_string *path, const fdn_string *arguments,
+                       const uint8_t *input, uint64_t input_length,
+                       uint64_t limit, uint64_t *count, int32_t *exit_status,
+                       int32_t *status) {
+    char program[LINUX_TEXT];
+    char *vector[256];
+    char *copy;
+    uint8_t *buffer;
+    size_t offset = 0;
+    size_t entries = 0;
+    int feed[2];
+    int collect[2];
+    pid_t child;
+    int waited = 0;
+    uint64_t done = 0;
+    *count = 0;
+    *exit_status = 0;
+    *status = 0;
+    if (linux_text(path, program, sizeof(program)) != 0 || arguments == NULL ||
+        input_length > 4096) {
+        *status = EINVAL;
+        return NULL;
+    }
+    if (pipe2(feed, O_CLOEXEC) != 0) {
+        *status = errno;
+        return NULL;
+    }
+    if (pipe2(collect, O_CLOEXEC) != 0) {
+        *status = errno;
+        close(feed[0]);
+        close(feed[1]);
+        return NULL;
+    }
+    copy = fdn_alloc(arguments->length + 1);
+    memcpy(copy, arguments->data, arguments->length);
+    copy[arguments->length] = '\0';
+    while (offset < arguments->length && entries < 255) {
+        vector[entries++] = copy + offset;
+        offset += strlen(copy + offset) + 1;
+    }
+    vector[entries] = NULL;
+    child = fork();
+    if (child < 0) {
+        *status = errno;
+        fdn_dealloc(copy);
+        close(feed[0]);
+        close(feed[1]);
+        close(collect[0]);
+        close(collect[1]);
+        return NULL;
+    }
+    if (child == 0) {
+        if (dup2(feed[0], 0) < 0 || dup2(collect[1], 1) < 0 ||
+            dup2(collect[1], 2) < 0) {
+            _exit(127);
+        }
+        (void)execv(program, vector);
+        _exit(127);
+    }
+    fdn_dealloc(copy);
+    close(feed[0]);
+    close(collect[1]);
+    while (done < input_length) {
+        ssize_t written = write(feed[1], input + done, (size_t)(input_length - done));
+        if (written < 0 && errno == EINTR) {
+            continue;
+        }
+        if (written <= 0) {
+            break;
+        }
+        done += (uint64_t)written;
+    }
+    close(feed[1]);
+    buffer = fdn_alloc(limit > 0 ? (size_t)limit : 1);
+    for (;;) {
+        uint8_t spill[4096];
+        const int room = *count < limit;
+        ssize_t got = read(collect[0], room ? buffer + *count : spill,
+                           room ? (size_t)(limit - *count) : sizeof(spill));
+        if (got < 0 && errno == EINTR) {
+            continue;
+        }
+        if (got <= 0) {
+            break;
+        }
+        if (room) {
+            *count += (uint64_t)got;
+        }
+    }
+    close(collect[0]);
+    while (waitpid(child, &waited, 0) < 0) {
+        if (errno != EINTR) {
+            *status = errno;
+            fdn_dealloc(buffer);
+            return NULL;
+        }
+    }
+    *exit_status = WIFSIGNALED(waited) ? 128 + WTERMSIG(waited) : WEXITSTATUS(waited);
+    return buffer;
+}
+
+/* Reports the bytes an unprivileged process may still write under path. */
+int32_t linux_free_space(const fdn_string *path, uint64_t *bytes) {
+    char name[LINUX_TEXT];
+    struct statfs info;
+    if (linux_text(path, name, sizeof(name)) != 0) {
+        return ENAMETOOLONG;
+    }
+    if (statfs(name, &info) != 0) {
+        return errno;
+    }
+    *bytes = (uint64_t)info.f_bavail * (uint64_t)info.f_bsize;
+    return 0;
+}
+
+/* Changes the owner and group of a file; -1 leaves one of them alone. */
+int32_t linux_change_owner(const fdn_string *path, int64_t user, int64_t group) {
+    char name[LINUX_TEXT];
+    if (linux_text(path, name, sizeof(name)) != 0) {
+        return ENAMETOOLONG;
+    }
+    return linux_result(chown(name, (uid_t)user, (gid_t)group));
+}
+
+/* Reports the user at the other end of a connected Unix socket. The handle
+ * is the runtime's connection, whose first member is the socket. */
+int32_t linux_peer_user(uint64_t handle, uint32_t *user) {
+    const int *descriptor = (const int *)(uintptr_t)handle;
+    struct ucred peer;
+    socklen_t length = sizeof(peer);
+    if (descriptor == NULL) {
+        return EBADF;
+    }
+    if (getsockopt(*descriptor, SOL_SOCKET, SO_PEERCRED, &peer, &length) != 0) {
+        return errno;
+    }
+    *user = (uint32_t)peer.uid;
+    return 0;
 }
 
 uint32_t linux_process(void) {

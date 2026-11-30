@@ -1,5 +1,7 @@
 package linux
 
+import std.bytes
+
 extern c fn mountNative(
     source String,
     target String,
@@ -56,6 +58,27 @@ extern c fn runAttachedNative(
 ) i32 as linux_run_attached
 
 extern c fn processNative() u32 as linux_process
+
+extern c fn runFedNative(
+    path String,
+    arguments String,
+    input *const u8,
+    inputLength u64,
+    limit u64,
+    &count u64,
+    &exitStatus i32,
+    &status i32
+) *u8 as linux_run_fed
+
+extern c fn freeSpaceNative(path String, &free u64) i32 as linux_free_space
+
+extern c fn changeOwnerNative(
+    path String,
+    user i64,
+    group i64
+) i32 as linux_change_owner
+
+extern c fn peerUserNative(handle u64, &user u32) i32 as linux_peer_user
 
 extern c fn loadModuleNative(
     path String,
@@ -239,6 +262,88 @@ fn RunAttached(path String, arguments String) Result<i32, Error> {
     const status = runAttachedNative(path, arguments)
     if status < 0 return .Err(errorFor(-status))
     .Ok(status)
+}
+
+// What a program left when it ended.
+struct Finished {
+    // Holds the exit status, or 128 plus the signal that ended the program.
+    ExitCode i32
+    // Holds standard output followed by standard error, up to the limit.
+    Output own bytes.Bytes
+}
+
+// Runs a program, writes input to its standard input and collects what it
+// prints, at most limit bytes.
+//
+// `arguments` is the whole argument vector, program name first, with a NUL
+// byte after every entry. The input is at most 4096 bytes.
+fn RunFed(
+    path String,
+    arguments String,
+    input bytes.Bytes,
+    limit u64
+) Result<Finished, Error> {
+    const size = input.Len() else {
+        return .Err(.Invalid)
+    }
+    if size > 4096 || limit > MaxRange() return .Err(.Invalid)
+    var count u64 = 0
+    var exitStatus i32 = 0
+    var status i32 = 0
+    // SAFETY: both buffers hold the stated bytes until released here.
+    unsafe {
+        const feed = bufferNative(size)
+        const filled = input.CopyToRaw(feed, size)
+        match filled {
+            Ok: {}
+            Err(error): {
+                releaseNative(feed)
+                return .Err(.Invalid)
+            }
+        }
+        const collected = runFedNative(
+            path,
+            arguments,
+            feed,
+            size,
+            limit,
+            &count,
+            &exitStatus,
+            &status
+        )
+        releaseNative(feed)
+        if isNull(collected) return .Err(errorFor(status))
+        const copied = bytes.CopyFromRaw(collected, count)
+        releaseNative(collected)
+        const output = copied else {
+            return .Err(.Other(5))
+        }
+        return .Ok(Finished { ExitCode = exitStatus Output = output })
+    }
+    .Err(.Invalid)
+}
+
+// Returns the bytes an unprivileged process may still write under a path.
+fn FreeSpace(path String) Result<u64, Error> {
+    var free u64 = 0
+    const code = freeSpaceNative(path, &free)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(free)
+}
+
+// Changes the owner and the group of a file. A value of -1 leaves that one
+// as it is.
+fn ChangeOwner(path String, user i64, group i64) Result<void, Error> {
+    check(changeOwnerNative(path, user, group))
+}
+
+// Returns the user at the other end of a connected Unix socket, given the
+// runtime handle of the connection (`net.ConnectionRuntimeHandle`).
+fn PeerUser(handle u64) Result<u32, Error> {
+    var user u32 = 0
+    const code = peerUserNative(handle, &user)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(user)
 }
 
 // Returns the id of this process.

@@ -9,8 +9,9 @@ Linux has.
 | Signals | `HoldTermination`, `WaitTermination`, `RequestTermination` |
 | Mounts | `Mount`, `Unmount`, `ChangeRoot`, and the mount flag functions |
 | Devices | `Open`, `File.Control`, `MakeCharacterDevice`, `MakeBlockDevice`, `NVMeHealthLog` |
-| Files | `ReadRange`, `WriteRange`, `WriteWhole`, `HardLink`, `SymbolicLink`, `SyncPath`, `Status`, `SameFile` |
-| Processes | `Execute`, `RunAttached`, `Process`, `User`, `Pause` |
+| Files | `ReadRange`, `WriteRange`, `WriteWhole`, `HardLink`, `SymbolicLink`, `SyncPath`, `Status`, `SameFile`, `ChangeOwner`, `FreeSpace` |
+| Processes | `Execute`, `RunAttached`, `RunFed`, `Process`, `User`, `Pause` |
+| Sockets | `PeerUser` |
 | System | `Restart`, `PowerOff`, `LoadModule`, `KernelRelease`, `Machine`, `KernelLog`, `Sync` |
 
 Failures come back as `Error`, which names the common kernel errors and carries the number of any
@@ -19,7 +20,7 @@ other. `Describe` turns one into a sentence.
 ## Use
 
 ```
-dependency linux 0.1.0 registry foundation
+dependency linux 0.2.0 registry foundation
 ```
 
 ```foundation

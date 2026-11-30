@@ -171,3 +171,40 @@ test "bytes are written at an offset and read back from it" {
         panic("cannot remove the directory")
     }
 }
+
+test "a program is fed its input and what it prints comes back" {
+    const line = bytes.FromText("fed line\n")
+    const fed = RunFed("/bin/cat", "cat\0", line, 4096) else {
+        panic("cannot run cat")
+    }
+    const printed = fed.Output.Text() else {
+        panic("not a text")
+    }
+    expect(fed.ExitCode == 0)
+    expect(printed == "fed line\n")
+    const script = "sh\0-c\0echo out; echo err >&2; exit 3\0"
+    const failed = RunFed("/bin/sh", script, bytes.FromText(""), 4096) else {
+        panic("cannot run sh")
+    }
+    const both = failed.Output.Text() else {
+        panic("not a text")
+    }
+    expect(failed.ExitCode == 3)
+    expect(both == "out\nerr\n")
+}
+
+test "a file system reports room and a file keeps its owner when asked" {
+    const free = FreeSpace(scratch()) else {
+        panic("cannot ask for free space")
+    }
+    expect(free > 0)
+    const dir = fs.CreateTempDirectory(scratch(), "linux-") else {
+        panic("cannot create a directory")
+    }
+    ChangeOwner(dir, -1, -1) else {
+        panic("cannot keep the owner")
+    }
+    fs.RemoveTree(dir, 16, 16) else {
+        panic("cannot remove the directory")
+    }
+}
