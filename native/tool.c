@@ -131,7 +131,8 @@ fdn_string linux_run_tool(const fdn_string *path, const fdn_string *arguments,
                           const fdn_string *input, uint64_t limit,
                           uint64_t timeout, uint32_t split,
                           uint64_t *output_length, int32_t *exit_status,
-                          uint32_t *timed_out, int32_t *status) {
+                          uint32_t *timed_out, int32_t *status,
+                          int32_t *signal_number) {
     char program[TOOL_TEXT];
     char *vector[256];
     char *variables[1024];
@@ -158,6 +159,7 @@ fdn_string linux_run_tool(const fdn_string *path, const fdn_string *arguments,
     struct sigaction before;
     *output_length = 0;
     *exit_status = 0;
+    *signal_number = 0;
     *timed_out = 0;
     *status = 0;
     result = fdn_string_static("", 0);
@@ -277,6 +279,7 @@ fdn_string linux_run_tool(const fdn_string *path, const fdn_string *arguments,
                     *exit_status = WEXITSTATUS(state);
                 } else if (WIFSIGNALED(state)) {
                     *exit_status = 128 + WTERMSIG(state);
+                    *signal_number = WTERMSIG(state);
                 }
                 if (deadline == 0 || *timed_out == 0) {
                     deadline = tool_now() + TOOL_GRACE;

@@ -71,3 +71,12 @@ test "a tool can be given an environment of its own" {
     const shown = finished(tool)
     expect(shown.Output == "mine|" && shown.Succeeded())
 }
+
+test "how a tool ended reads as Go words it" {
+    const exited = finished(scripted("exit 130"))
+    expect(exited.ExitCode == 130 && exited.Signal == 0)
+    expect(exited.Text() == "exit status 130")
+    const killed = finished(scripted("kill -9 $$"))
+    expect(killed.ExitCode == 137 && killed.Signal == 9)
+    expect(killed.Text() == "signal: killed")
+}

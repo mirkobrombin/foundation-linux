@@ -1,5 +1,6 @@
 package linux
 
+import std.format
 import std.text
 
 extern c fn runToolNative(
@@ -13,7 +14,8 @@ extern c fn runToolNative(
     &outputLength u64,
     &exitStatus i32,
     &timedOut u32,
-    &status i32
+    &status i32,
+    &signal i32
 ) String as linux_run_tool
 extern c fn findProgramNative(name String) String as linux_find_program
 extern c fn setEnvironmentNative(
@@ -68,6 +70,15 @@ struct ToolEnd {
     Errors String
     // Tells that the tool ran out of time and was killed.
     TimedOut bool
+    // Holds the signal that ended the tool, or 0 when it exited.
+    Signal i32
+
+    // Words how the tool ended as Go's exec.ExitError does:
+    // `exit status 1` or `signal: killed`.
+    fn Text(self) String {
+        if self.Signal != 0 return "signal: " + SignalText(self.Signal)
+        "exit status " + format.I32(self.ExitCode)
+    }
 
     // Reports whether the tool ended in time with status zero.
     fn Succeeded(self) bool {
@@ -84,6 +95,7 @@ fn RunTool(tool Tool) Result<ToolEnd, Error> {
     var exitStatus i32 = 0
     var timedOut u32 = 0
     var status i32 = 0
+    var signal i32 = 0
     var split u32 = 0
     if tool.Split {
         split = 1
@@ -99,7 +111,8 @@ fn RunTool(tool Tool) Result<ToolEnd, Error> {
         &outputLength,
         &exitStatus,
         &timedOut,
-        &status
+        &status,
+        &signal
     )
     if status != 0 return .Err(errorFor(status))
     const size = text.ByteLen(printed)
@@ -114,6 +127,7 @@ fn RunTool(tool Tool) Result<ToolEnd, Error> {
         Output = output
         Errors = errors
         TimedOut = timedOut != 0
+        Signal = signal
     })
 }
 
