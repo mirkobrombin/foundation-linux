@@ -259,3 +259,24 @@ fn drainedOnce(descriptor i32) String {
     }
     piece
 }
+
+test "one child is collected without touching the others" {
+    const first = Start(shell("sleep 0.2")) else {
+        panic("cannot start a shell")
+    }
+    const second = Start(shell("exit 4")) else {
+        panic("cannot start a shell")
+    }
+    const early = Collect(first) else {
+        panic("cannot look for the child")
+    }
+    expect(!early.Any())
+    const done = WaitFor(first) else {
+        panic("cannot wait for the child")
+    }
+    expect(done.Process == first && done.Clean())
+    const other = WaitFor(second) else {
+        panic("cannot wait for the other child")
+    }
+    expect(other.Process == second && other.Code == 4)
+}

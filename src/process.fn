@@ -291,6 +291,14 @@ fn Reap() Result<Ended, Error> {
     collect(-1, 0)
 }
 
+// Collects one given child if it has ended, without waiting. The result
+// has no process while the child still runs. Unlike `Reap` it leaves the
+// other children alone, for a program whose libraries wait for children
+// of their own.
+fn Collect(process i32) Result<Ended, Error> {
+    collect(process, 0)
+}
+
 // Waits for one child to end and collects it.
 //
 // It stops this thread until then: use it only where nothing else has to
