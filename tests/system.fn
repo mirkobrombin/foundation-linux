@@ -343,3 +343,32 @@ test "the clock is read, and its zone has a name" {
     ReloadZone()
     expect(text.ByteLen(ZoneName(1700000000)) > 0)
 }
+
+test "a file is copied byte for byte and compared" {
+    const dir = fs.CreateTempDirectory(scratch(), "linux-copy-") else {
+        panic("no scratch directory")
+    }
+    CopyFile("/proc/self/exe", dir + "/copy", 384) else {
+        panic("cannot copy")
+    }
+    const same = SameContent("/proc/self/exe", dir + "/copy") else {
+        panic("cannot compare")
+    }
+    expect(same)
+    const status = Status(dir + "/copy") else {
+        panic("no status")
+    }
+    expect((status.Mode & 511) == 384 && status.Size > 1000)
+    const other = SameContent("/proc/self/exe", "/proc/self/comm") else {
+        panic("cannot compare")
+    }
+    expect(!other)
+    const missing = SameContent(dir + "/copy", dir + "/nope")
+    match missing {
+        Ok(found): panic("a missing file compared")
+        Err(error): {}
+    }
+    fs.RemoveTree(dir, 64, 8) else {
+        panic("cannot remove the directory")
+    }
+}

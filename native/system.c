@@ -337,6 +337,120 @@ int32_t linux_set_host_name(const fdn_string *name) {
     return sethostname(name->data, name->length) != 0 ? errno : 0;
 }
 
+/* Reads until the buffer is full or the file ends; returns the bytes read,
+ * or -1 with errno set. */
+static ssize_t linux_read_full(int descriptor, char *out, size_t size) {
+    size_t done = 0;
+    while (done < size) {
+        const ssize_t got = read(descriptor, out + done, size - done);
+        if (got < 0) {
+            return -1;
+        }
+        if (got == 0) {
+            break;
+        }
+        done += (size_t)got;
+    }
+    return (ssize_t)done;
+}
+
+/* Tells whether two files hold the same bytes. */
+int32_t linux_same_content(const fdn_string *first, const fdn_string *second,
+                           int32_t *same) {
+    char one[LINUX_TEXT];
+    char two[LINUX_TEXT];
+    char left[32768];
+    char right[32768];
+    int a;
+    int b;
+    int status = 0;
+    *same = 0;
+    if (linux_text(first, one, sizeof(one)) != 0 ||
+        linux_text(second, two, sizeof(two)) != 0) {
+        return ENAMETOOLONG;
+    }
+    a = open(one, O_RDONLY | O_CLOEXEC);
+    if (a < 0) {
+        return errno;
+    }
+    b = open(two, O_RDONLY | O_CLOEXEC);
+    if (b < 0) {
+        status = errno;
+        close(a);
+        return status;
+    }
+    for (;;) {
+        const ssize_t got = linux_read_full(a, left, sizeof(left));
+        const ssize_t other = got < 0 ? -1
+                                      : linux_read_full(b, right, sizeof(right));
+        if (got < 0 || other < 0) {
+            status = errno;
+            break;
+        }
+        if (got != other || memcmp(left, right, (size_t)got) != 0) {
+            break;
+        }
+        if (got == 0) {
+            *same = 1;
+            break;
+        }
+    }
+    close(a);
+    close(b);
+    return status;
+}
+
+/* Copies the bytes of a file into a new file with the given mode. */
+int32_t linux_copy_file(const fdn_string *from, const fdn_string *to,
+                        uint32_t mode) {
+    char source[LINUX_TEXT];
+    char target[LINUX_TEXT];
+    char block[65536];
+    int in;
+    int out;
+    int status = 0;
+    if (linux_text(from, source, sizeof(source)) != 0 ||
+        linux_text(to, target, sizeof(target)) != 0) {
+        return ENAMETOOLONG;
+    }
+    in = open(source, O_RDONLY | O_CLOEXEC);
+    if (in < 0) {
+        return errno;
+    }
+    out = open(target, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (out < 0) {
+        status = errno;
+        close(in);
+        return status;
+    }
+    while (status == 0) {
+        ssize_t got = read(in, block, sizeof(block));
+        ssize_t done = 0;
+        if (got < 0) {
+            status = errno;
+        }
+        if (got <= 0) {
+            break;
+        }
+        while (done < got) {
+            ssize_t put = write(out, block + done, (size_t)(got - done));
+            if (put < 0) {
+                status = errno;
+                break;
+            }
+            done += put;
+        }
+    }
+    if (status == 0 && fchmod(out, (mode_t)mode) != 0) {
+        status = errno;
+    }
+    close(in);
+    if (close(out) != 0 && status == 0) {
+        status = errno;
+    }
+    return status;
+}
+
 /* Returns the abbreviation of the local time zone in force at a time, such
  * as CET or CEST. */
 fdn_string linux_zone_name(int64_t seconds) {

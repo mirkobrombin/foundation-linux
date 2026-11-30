@@ -45,6 +45,16 @@ extern c fn syncFileNative(path String) i32 as linux_sync_file
 extern c fn kernelReleaseNative() String as linux_kernel_release
 
 extern c fn machineNative() String as linux_machine
+extern c fn sameContentNative(
+    first String,
+    second String,
+    &same i32
+) i32 as linux_same_content
+extern c fn copyFileNative(
+    from String,
+    to String,
+    mode u32
+) i32 as linux_copy_file
 extern c fn zoneNameNative(seconds i64) String as linux_zone_name
 extern c fn utcTimeNative(
     seconds i64,
@@ -286,6 +296,20 @@ fn HostName() String {
 // Gives the machine a name in the kernel. It lasts until the next boot.
 fn SetHostName(name String) Result<void, Error> {
     check(setHostNameNative(name))
+}
+
+// Reports whether two files hold the same bytes.
+fn SameContent(first String, second String) Result<bool, Error> {
+    var same i32 = 0
+    const code = sameContentNative(first, second, &same)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(same != 0)
+}
+
+// Copies the bytes of a file into another, which is created or emptied
+// first and given a mode.
+fn CopyFile(from String, to String, mode u32) Result<void, Error> {
+    check(copyFileNative(from, to, mode))
 }
 
 // Returns the abbreviation of the time zone of the system in force at a
