@@ -149,3 +149,47 @@ fn ErrorText(code i32) String {
     if index == 0 || index >= 134 return "errno " + format.I32(code)
     known[index] + ""
 }
+
+// Returns the name the C library and Go give a signal, such as `killed`
+// for 9, or `signal` and the number for one they do not name.
+fn SignalText(number i32) String {
+    const known = [
+        "",
+        "hangup",
+        "interrupt",
+        "quit",
+        "illegal instruction",
+        "trace/breakpoint trap",
+        "aborted",
+        "bus error",
+        "floating point exception",
+        "killed",
+        "user defined signal 1",
+        "segmentation fault",
+        "user defined signal 2",
+        "broken pipe",
+        "alarm clock",
+        "terminated",
+        "stack fault",
+        "child exited",
+        "continued",
+        "stopped (signal)",
+        "stopped",
+        "stopped (tty input)",
+        "stopped (tty output)",
+        "urgent I/O condition",
+        "CPU time limit exceeded",
+        "file size limit exceeded",
+        "virtual timer expired",
+        "profiling timer expired",
+        "window changed",
+        "I/O possible",
+        "power failure",
+        "bad system call"
+    ]
+    const index = usize.From(number) else {
+        return "signal " + format.I32(number)
+    }
+    if index == 0 || index >= 32 return "signal " + format.I32(number)
+    known[index] + ""
+}

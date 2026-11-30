@@ -261,6 +261,13 @@ struct Ended {
     fn Clean(self) bool {
         self.Signal == 0 && self.Code == 0
     }
+
+    // Tells how the program ended in the words Go uses for it, such as
+    // `exit status 1` or `signal: killed`.
+    fn Text(self) String {
+        if self.Signal != 0 return "signal: " + SignalText(self.Signal)
+        "exit status " + format.I32(self.Code)
+    }
 }
 
 fn collect(process i32, block u32) Result<Ended, Error> {
