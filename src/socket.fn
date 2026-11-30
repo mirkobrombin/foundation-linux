@@ -148,6 +148,17 @@ fn LocalDatagram(path String, peer String) Result<own Socket, Error> {
     .Ok(socket)
 }
 
+// Opens a Unix datagram socket with no name of its own, connected to the
+// path of a peer that only listens.
+fn LocalDatagramTo(peer String) Result<own Socket, Error> {
+    const socket = openSocket(1, 0) else error {
+        return .Err(error)
+    }
+    const connected = socketConnectLocalNative(socket.descriptor, peer)
+    if connected != 0 return .Err(errorFor(connected))
+    .Ok(socket)
+}
+
 // Opens a socket that sends and receives IPv4 packets, without their link
 // header, on one network interface.
 fn PacketSocket(interfaceIndex i32) Result<own Socket, Error> {

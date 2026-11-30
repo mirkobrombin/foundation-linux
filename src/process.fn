@@ -25,9 +25,15 @@ extern c fn processWaitNative(
     &signalNumber i32
 ) i32 as linux_process_wait
 
-extern c fn processSignalNative(process i32, number i32) i32 as linux_process_signal
+extern c fn processSignalNative(
+    process i32,
+    number i32
+) i32 as linux_process_signal
 
-extern c fn processGroupNative(process i32, &group i32) i32 as linux_process_group
+extern c fn processGroupNative(
+    process i32,
+    &group i32
+) i32 as linux_process_group
 
 extern c fn pollerOpenNative(&poller i32) i32 as linux_poller_open
 
@@ -43,7 +49,10 @@ extern c fn pollerWatchUrgentNative(
     token u64
 ) i32 as linux_poller_watch_urgent
 
-extern c fn pollerForgetNative(poller i32, descriptor i32) i32 as linux_poller_forget
+extern c fn pollerForgetNative(
+    poller i32,
+    descriptor i32
+) i32 as linux_poller_forget
 
 extern c fn processEndNative(process i32) i32 as linux_process_end
 
@@ -54,7 +63,10 @@ extern c fn pollerWaitNative(
     &ready i32
 ) i32 as linux_poller_wait
 
-extern c fn signalsWatchNative(numbers String, &descriptor i32) i32 as linux_signals_watch
+extern c fn signalsWatchNative(
+    numbers String,
+    &descriptor i32
+) i32 as linux_signals_watch
 
 extern c fn signalsNextNative(
     descriptor i32,
@@ -62,7 +74,10 @@ extern c fn signalsNextNative(
     &sender i32
 ) i32 as linux_signals_next
 
-extern c fn descriptorPipeNative(&reader i32, &writer i32) i32 as linux_descriptor_pipe
+extern c fn descriptorPipeNative(
+    &reader i32,
+    &writer i32
+) i32 as linux_descriptor_pipe
 
 extern c fn descriptorOpenNative(
     path String,
@@ -70,7 +85,9 @@ extern c fn descriptorOpenNative(
     &descriptor i32
 ) i32 as linux_descriptor_open
 
-extern c fn descriptorUnblockNative(descriptor i32) i32 as linux_descriptor_unblock
+extern c fn descriptorUnblockNative(
+    descriptor i32
+) i32 as linux_descriptor_unblock
 
 extern c fn descriptorReadNative(
     descriptor i32,
@@ -99,10 +116,12 @@ struct Program {
     Environment String
     // Names the directory to start in; empty keeps the current one.
     Directory String
-    // Give the descriptors that become standard input, output and error;
-    // a negative one stands for `/dev/null`.
+    // Gives the descriptor that becomes standard input; a negative one
+    // stands for `/dev/null`.
     Input i32
+    // Gives the descriptor that becomes standard output, likewise.
     Output i32
+    // Gives the descriptor that becomes standard error, likewise.
     Error i32
     // Gives the descriptor of a cgroup directory to start the program in,
     // or a negative number to start it beside its parent.
@@ -112,21 +131,27 @@ struct Program {
     // Tells to run as `User` and `Group` instead of the caller, with the
     // supplementary groups listed in `Groups` as numbers between spaces.
     HasIdentity bool
+    // Holds the numeric id of the user to run as.
     User u32
+    // Holds the numeric id of the group to run as.
     Group u32
+    // Lists the supplementary groups as numbers between spaces.
     Groups String
     // Lists the descriptors, as numbers between spaces, that the program
     // finds from descriptor 3 on. They are announced in `LISTEN_PID`,
     // `LISTEN_FDS` and `LISTEN_FDNAMES`, the last holding `PassedNames`.
     Passed String
+    // Names the passed descriptors, with a colon between the names.
     PassedNames String
     // Tells to run at `Nice` instead of the caller's niceness.
     HasNice bool
+    // Holds the niceness to run at, from -20 to 19.
     Nice i32
-    // Give the scheduling policy with its priority, and the I/O priority
-    // value; a negative one keeps the caller's.
+    // Gives the scheduling policy; a negative one keeps the caller's.
     Policy i32
+    // Holds the priority that goes with the scheduling policy.
     Priority i32
+    // Gives the I/O priority value; a negative one keeps the caller's.
     IOPriority i32
 }
 
@@ -166,16 +191,17 @@ fn flagNumber(value bool) String {
 // run, a directory that cannot be entered or an identity that cannot be
 // taken is reported here, not as an exit status.
 fn Start(program Program) Result<i32, Error> {
-    const streams = format.I32(program.Input) + " " + format.I32(program.Output) + " " +
-        format.I32(program.Error) + " " + format.I32(program.Cgroup)
+    const streams = format.I32(program.Input) + " " +
+        format.I32(program.Output) + " " + format.I32(program.Error) + " " +
+        format.I32(program.Cgroup)
     var identity = ""
     if program.HasIdentity {
-        identity = format.U32(program.User) + " " + format.U32(program.Group) + " " +
-            program.Groups
+        identity = format.U32(program.User) + " " +
+            format.U32(program.Group) + " " + program.Groups
     }
-    const scheduling = flagNumber(program.HasNice) + " " + format.I32(program.Nice) + " " +
-        format.I32(program.Policy) + " " + format.I32(program.Priority) + " " +
-        format.I32(program.IOPriority)
+    const scheduling = flagNumber(program.HasNice) + " " +
+        format.I32(program.Nice) + " " + format.I32(program.Policy) + " " +
+        format.I32(program.Priority) + " " + format.I32(program.IOPriority)
     var session u32 = 0
     if program.NewSession {
         session = 1
@@ -227,7 +253,13 @@ fn collect(process i32, block u32) Result<Ended, Error> {
     var ended i32 = 0
     var code i32 = 0
     var signalNumber i32 = 0
-    const status = processWaitNative(process, block, &ended, &code, &signalNumber)
+    const status = processWaitNative(
+        process,
+        block,
+        &ended,
+        &code,
+        &signalNumber
+    )
     if status != 0 return .Err(errorFor(status))
     .Ok(Ended { Process = ended Code = code Signal = signalNumber })
 }
@@ -309,7 +341,12 @@ struct Poller {
     fn Wait(self, milliseconds i64) Result<Ready, Error> {
         var token u64 = 0
         var ready i32 = 0
-        const code = pollerWaitNative(self.descriptor, milliseconds, &token, &ready)
+        const code = pollerWaitNative(
+            self.descriptor,
+            milliseconds,
+            &token,
+            &ready
+        )
         if code != 0 return .Err(errorFor(code))
         .Ok(Ready { Token = token TimedOut = ready == 0 Closed = ready == 2 })
     }
@@ -360,7 +397,9 @@ fn NextSignal(descriptor i32) Result<Arrived, Error> {
 // The two ends of a pipe: what is written to `Writer` is read from
 // `Reader`.
 struct PipeEnds {
+    // Holds the descriptor to read from.
     Reader i32
+    // Holds the descriptor to write to.
     Writer i32
 }
 

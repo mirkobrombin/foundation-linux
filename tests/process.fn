@@ -127,7 +127,8 @@ test "passed descriptors arrive from 3 on and are announced" {
         panic("cannot create a pipe")
     }
     var program = shell(
-        "echo $LISTEN_FDS $LISTEN_FDNAMES; [ \"$LISTEN_PID\" = \"$$\" ] && echo mine; " +
+        "echo $LISTEN_FDS $LISTEN_FDNAMES; [ \"$LISTEN_PID\" = \"$$\" ] && ec" +
+        "ho mine; " +
         "echo first >&3; echo second >&4"
     )
     program.Passed = format.I32(extra.Writer) + " " + format.I32(other.Writer)
@@ -146,7 +147,8 @@ test "a new session, a niceness and no stray descriptors" {
         panic("cannot create a pipe")
     }
     var program = shell(
-        "read -r line < /proc/$$/stat; set -- $line; [ \"$6\" = \"$$\" ] && echo leader; " +
+        "read -r line < /proc/$$/stat; set -- $line; [ \"$6\" = \"$$\" ] && e" +
+        "cho leader; " +
         "echo nice ${19}; ls /proc/$$/fd | tr '\\n' ' '"
     )
     program.NewSession = true
@@ -174,7 +176,7 @@ test "an identity that may not be taken is refused" {
     }
 }
 
-test "a poller reports a child signal, a readable pipe, a closed one and a timeout" {
+test "a poller reports a signal, a readable pipe, a closed one, a timeout" {
     const signals = WatchSignals("17") else {
         panic("cannot watch signals")
     }

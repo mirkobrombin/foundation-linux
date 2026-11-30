@@ -1,0 +1,148 @@
+package linux
+
+import std.bytes
+import std.fs
+import std.text
+
+test "a descriptor reads at a place, tells its size and empties its file" {
+    const dir = fs.CreateTempDirectory(scratch(), "linux-files-") else {
+        panic("cannot create a directory")
+    }
+    const path = dir + "/notes"
+    const writer = OpenToReplace(path) else {
+        panic("cannot create the file")
+    }
+    const put = WriteSome(writer, bytes.FromText("first second")) else {
+        panic("cannot write")
+    }
+    expect(put == 12)
+    SyncData(writer) else {
+        panic("cannot flush")
+    }
+    const size = DescriptorSize(writer) else {
+        panic("cannot tell the size")
+    }
+    expect(size == 12)
+    const reader = OpenToRead(path) else {
+        panic("cannot open the file")
+    }
+    const part = ReadAt(reader, 6, 64) else {
+        panic("cannot read at a place")
+    }
+    const word = part.Text() else {
+        panic("not text")
+    }
+    expect(word == "second")
+    const again = ReadSome(reader, 5) else {
+        panic("cannot read from the start")
+    }
+    const start = again.Text() else {
+        panic("not text")
+    }
+    expect(start == "first")
+    SeekToEnd(reader) else {
+        panic("cannot go to the end")
+    }
+    const rest = ReadSome(reader, 64) else {
+        panic("cannot read at the end")
+    }
+    const left = rest.Len() else {
+        panic("no length")
+    }
+    expect(left == 0)
+    ChangeDescriptorMode(writer, 384) else {
+        panic("cannot set the mode")
+    }
+    ChangeDescriptorOwner(writer, -1, -1) else {
+        panic("cannot keep the owner")
+    }
+    Empty(writer) else {
+        panic("cannot empty the file")
+    }
+    const emptied = DescriptorSize(writer) else {
+        panic("cannot tell the size")
+    }
+    expect(emptied == 0)
+    CloseDescriptor(writer)
+    CloseDescriptor(reader)
+    const space = SpaceOf(dir) else {
+        panic("cannot tell the room")
+    }
+    expect(space.Total > 0 && space.Free <= space.Total)
+    fs.RemoveTree(dir, 16, 16) else {
+        panic("cannot remove the directory")
+    }
+}
+
+test "a watcher tells what is created in a directory" {
+    const dir = fs.CreateTempDirectory(scratch(), "linux-watch-") else {
+        panic("cannot create a directory")
+    }
+    const watcher = NewWatcher() else {
+        panic("cannot open a watcher")
+    }
+    const watch = WatchPath(watcher, dir, Created() + Modified()) else {
+        panic("cannot watch the directory")
+    }
+    const nothing = ReadSome(watcher, 4096)
+    match nothing {
+        Ok(data): panic("nothing happened yet")
+        Err(error): expect(NothingYet(error))
+    }
+    const made = OpenToReplace(dir + "/fresh") else {
+        panic("cannot create the file")
+    }
+    CloseDescriptor(made)
+    const data = ReadSome(watcher, 4096) else {
+        panic("cannot read the changes")
+    }
+    const first = ChangeAt(data, 0)
+    match first {
+        None: panic("no change was read")
+        Some(change): {
+            expect(change.Watch == watch)
+            expect(change.Has(Created()))
+            expect(!change.Has(SelfDeleted()))
+            expect(change.Name == "fresh")
+            expect(change.Next >= 16 + text.ByteLen(change.Name))
+        }
+    }
+    const size = data.Len() else {
+        panic("no length")
+    }
+    const beyond = ChangeAt(data, size)
+    match beyond {
+        None: {}
+        Some(change): panic("nothing follows the last change")
+    }
+    CloseDescriptor(watcher)
+    fs.RemoveTree(dir, 16, 16) else {
+        panic("cannot remove the directory")
+    }
+}
+
+test "an unnamed datagram socket reaches a peer that only listens" {
+    const dir = fs.CreateTempDirectory(scratch(), "linux-dgram-") else {
+        panic("cannot create a directory")
+    }
+    const listener = BindLocal(dir + "/peer") else {
+        panic("cannot bind the peer")
+    }
+    const socket = LocalDatagramTo(dir + "/peer") else {
+        panic("cannot reach the peer")
+    }
+    socket.Send(bytes.FromText("hello")) else {
+        panic("cannot send")
+    }
+    const got = ReceiveDatagram(listener, 64) else {
+        panic("cannot receive")
+    }
+    const content = got.Data.Text() else {
+        panic("not text")
+    }
+    expect(content == "hello")
+    CloseDescriptor(listener)
+    fs.RemoveTree(dir, 16, 16) else {
+        panic("cannot remove the directory")
+    }
+}

@@ -26,8 +26,10 @@ test "a Unix listener accepts a connection and names its peer" {
     }
     var client = NewProgram(
         "/bin/sh",
-        "sh\0-c\0exec python3 -c 'import socket,sys;s=socket.socket(socket.AF_UNIX);" +
-        "s.connect(sys.argv[1]);s.sendall(b\"status x\\n\");print(s.recv(64).decode())' " +
+        "sh\0-c\0exec python3 -c 'import socket,sys;s=socket.socket(socket.AF" +
+        "_UNIX);" +
+        "s.connect(sys.argv[1]);s.sendall(b\"status x\\n\");print(s.recv(64)." +
+        "decode())' " +
         path + "\0"
     )
     const ends = Pipe() else {
@@ -82,9 +84,12 @@ test "a datagram arrives with its sender, on a path and on an abstract name" {
     const sender = Start(
         NewProgram(
             "/bin/sh",
-            "sh\0-c\0exec python3 -c 'import socket,sys;s=socket.socket(socket.AF_UNIX," +
-            "socket.SOCK_DGRAM);s.sendto(b\"READY=1\\nSTATUS=up\",sys.argv[1]);" +
-            "s.sendto(b\"hi\",chr(0)+sys.argv[2][1:])' " + path + " @linux-test-" +
+            "sh\0-c\0exec python3 -c 'import socket,sys;s=socket.socket(socke" +
+            "t.AF_UNIX," +
+            "socket.SOCK_DGRAM);s.sendto(b\"READY=1\\nSTATUS=up\",sys.argv[1]" +
+            ");" +
+            "s.sendto(b\"hi\",chr(0)+sys.argv[2][1:])' " + path +
+            " @linux-test-" +
             baseOf(dir) + "\0"
         )
     ) else {
@@ -101,7 +106,8 @@ test "a datagram arrives with its sender, on a path and on an abstract name" {
         panic("not text")
     }
     expect(message == "READY=1\nSTATUS=up")
-    expect(first.Sender.Known && first.Sender.Process == sender && first.Sender.User == User())
+    expect(first.Sender.Known && first.Sender.Process == sender)
+    expect(first.Sender.User == User())
     const second = ReceiveDatagram(abstract, 64) else {
         panic("no datagram on the abstract name")
     }
@@ -147,7 +153,8 @@ test "an internet listener accepts on a port and refuses a bad address" {
     const client = Start(
         NewProgram(
             "/bin/sh",
-            "sh\0-c\0exec python3 -c 'import socket;s=socket.create_connection((\"127.0.0.1\"," +
+            "sh\0-c\0exec python3 -c 'import socket;s=socket.create_connectio" +
+            "n((\"127.0.0.1\"," +
             "47391));s.sendall(b\"tcp\")'\0"
         )
     ) else {
@@ -231,6 +238,7 @@ test "a process is ended at once and a file is written anew" {
     const writing = OpenToWrite(path) else {
         panic("cannot open to write")
     }
+    // The content read back below tells whether the write worked.
     discard WriteSome(writing, bytes.FromText("NEW"))
     CloseDescriptor(writing)
     const patched = fs.ReadTextSync(path, 64) else {
@@ -240,6 +248,7 @@ test "a process is ended at once and a file is written anew" {
     const replacing = OpenToReplace(path) else {
         panic("cannot open to replace")
     }
+    // The content read back below tells whether the write worked.
     discard WriteSome(replacing, bytes.FromText("x"))
     CloseDescriptor(replacing)
     const replaced = fs.ReadTextSync(path, 64) else {

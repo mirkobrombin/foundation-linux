@@ -25,7 +25,9 @@ extern c fn listenAcceptNative(
     &known i32
 ) i32 as linux_listen_accept
 
-extern c fn listenCredentialsNative(descriptor i32) i32 as linux_listen_credentials
+extern c fn listenCredentialsNative(
+    descriptor i32
+) i32 as linux_listen_credentials
 
 extern c fn listenReceiveNative(
     descriptor i32,
@@ -105,8 +107,11 @@ fn BindInternet(where String) Result<i32, Error> {
 struct Peer {
     // Tells whether the kernel named the peer at all.
     Known bool
+    // Holds its process id.
     Process i32
+    // Holds the numeric id of its user.
     User u32
+    // Holds the numeric id of its group.
     Group u32
 }
 
@@ -114,6 +119,7 @@ struct Peer {
 struct Accepted {
     // Holds the descriptor of the connection, to read, write and close.
     Descriptor i32
+    // Tells who connected.
     Peer Peer
 }
 
@@ -124,11 +130,23 @@ fn Accept(descriptor i32) Result<Accepted, Error> {
     var user u32 = 0
     var group u32 = 0
     var known i32 = 0
-    const code = listenAcceptNative(descriptor, &connection, &process, &user, &group, &known)
+    const code = listenAcceptNative(
+        descriptor,
+        &connection,
+        &process,
+        &user,
+        &group,
+        &known
+    )
     if code != 0 return .Err(errorFor(code))
     .Ok(Accepted {
         Descriptor = connection
-        Peer = Peer { Known = known != 0 Process = process User = user Group = group }
+        Peer = Peer {
+            Known = known != 0
+            Process = process
+            User = user
+            Group = group
+        }
     })
 }
 
@@ -139,7 +157,9 @@ fn WantSenders(descriptor i32) Result<void, Error> {
 
 // One datagram and who sent it.
 struct Datagram {
+    // Holds what was sent.
     Data own bytes.Bytes
+    // Tells who sent it.
     Sender Peer
 }
 
@@ -176,7 +196,12 @@ fn ReceiveDatagram(descriptor i32, limit u64) Result<Datagram, Error> {
         }
         return .Ok(Datagram {
             Data = value
-            Sender = Peer { Known = known != 0 Process = process User = user Group = group }
+            Sender = Peer {
+                Known = known != 0
+                Process = process
+                User = user
+                Group = group
+            }
         })
     }
     .Err(.Invalid)
@@ -208,12 +233,17 @@ fn KeepCtrlAltDel() Result<void, Error> {
 // A moment as a clock and a calendar show it in the time zone of the
 // system.
 struct LocalTime {
+    // Holds the year in full, as in 2026.
     Year i64
     // Counts from 1 for January.
     Month i64
+    // Counts the day of the month from 1.
     Day i64
+    // Counts the hour from 0 to 23.
     Hour i64
+    // Counts the minute from 0 to 59.
     Minute i64
+    // Counts the second from 0 to 59.
     Second i64
     // Counts from 0 for Sunday.
     Weekday i64
@@ -268,7 +298,15 @@ fn LocalStamp(
     second i64
 ) Result<i64, Error> {
     var seconds i64 = 0
-    const code = localStampNative(year, month, day, hour, minute, second, &seconds)
+    const code = localStampNative(
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+        &seconds
+    )
     if code != 0 return .Err(errorFor(code))
     .Ok(seconds)
 }
