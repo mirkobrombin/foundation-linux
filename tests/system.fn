@@ -323,3 +323,23 @@ test "the kernel tells its name, its build and the name of the machine" {
     expect(text.ByteLen(KernelVersion()) > 0)
     expect(text.ByteLen(HostName()) > 0)
 }
+
+test "a time is broken down in UTC and put together again" {
+    const moment = UTCTimeOf(1700000000) else {
+        panic("no time")
+    }
+    expect(moment.Year == 2023 && moment.Month == 11 && moment.Day == 14)
+    expect(moment.Hour == 22 && moment.Minute == 13 && moment.Second == 20)
+    expect(moment.Weekday == 2 && moment.Offset == 0)
+    const back = UTCStamp(2023, 11, 14, 22, 13, 20) else {
+        panic("no stamp")
+    }
+    expect(back == 1700000000)
+}
+
+test "the clock is read, and its zone has a name" {
+    expect(ClockMicroseconds() > 1700000000000000)
+    expect(text.ByteLen(ZoneName(1700000000)) > 0)
+    ReloadZone()
+    expect(text.ByteLen(ZoneName(1700000000)) > 0)
+}

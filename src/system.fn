@@ -45,6 +45,29 @@ extern c fn syncFileNative(path String) i32 as linux_sync_file
 extern c fn kernelReleaseNative() String as linux_kernel_release
 
 extern c fn machineNative() String as linux_machine
+extern c fn zoneNameNative(seconds i64) String as linux_zone_name
+extern c fn utcTimeNative(
+    seconds i64,
+    &year i64,
+    &month i64,
+    &day i64,
+    &hour i64,
+    &minute i64,
+    &second i64,
+    &weekday i64
+) i32 as linux_utc_time
+extern c fn utcStampNative(
+    year i64,
+    month i64,
+    day i64,
+    hour i64,
+    minute i64,
+    second i64,
+    &seconds i64
+) i32 as linux_utc_stamp
+extern c fn setClockNative(seconds i64, nanoseconds i64) i32 as linux_set_clock
+extern c fn clockMicrosecondsNative() u64 as linux_clock_microseconds
+extern c fn reloadZoneNative() void as linux_reload_zone
 extern c fn kernelNameNative() String as linux_kernel_name
 extern c fn kernelVersionNative() String as linux_kernel_version
 extern c fn hostNameNative() String as linux_host_name
@@ -263,6 +286,85 @@ fn HostName() String {
 // Gives the machine a name in the kernel. It lasts until the next boot.
 fn SetHostName(name String) Result<void, Error> {
     check(setHostNameNative(name))
+}
+
+// Returns the abbreviation of the time zone of the system in force at a
+// time, such as `CET` or `CEST`, or nothing when it cannot be told.
+fn ZoneName(seconds i64) String {
+    zoneNameNative(seconds)
+}
+
+// Breaks a time, in seconds since 1970 UTC, down in UTC. `Offset` is 0.
+fn UTCTimeOf(seconds i64) Result<LocalTime, Error> {
+    var year i64 = 0
+    var month i64 = 0
+    var day i64 = 0
+    var hour i64 = 0
+    var minute i64 = 0
+    var second i64 = 0
+    var weekday i64 = 0
+    const code = utcTimeNative(
+        seconds,
+        &year,
+        &month,
+        &day,
+        &hour,
+        &minute,
+        &second,
+        &weekday
+    )
+    if code != 0 return .Err(errorFor(code))
+    .Ok(LocalTime {
+        Year = year
+        Month = month
+        Day = day
+        Hour = hour
+        Minute = minute
+        Second = second
+        Weekday = weekday
+        Offset = 0
+    })
+}
+
+// Returns the time, in seconds since 1970 UTC, a date and clock in UTC
+// stand for.
+fn UTCStamp(
+    year i64,
+    month i64,
+    day i64,
+    hour i64,
+    minute i64,
+    second i64
+) Result<i64, Error> {
+    var seconds i64 = 0
+    const code = utcStampNative(
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+        &seconds
+    )
+    if code != 0 return .Err(errorFor(code))
+    .Ok(seconds)
+}
+
+// Sets the clock of the system to a time since 1970 UTC.
+fn SetClock(seconds i64, nanoseconds i64) Result<void, Error> {
+    check(setClockNative(seconds, nanoseconds))
+}
+
+// Returns the time in microseconds since 1970 UTC, or 0 when the clock
+// cannot be read.
+fn ClockMicroseconds() u64 {
+    clockMicrosecondsNative()
+}
+
+// Reads the time zone of the system again, after it was changed while
+// this program runs.
+fn ReloadZone() void {
+    reloadZoneNative()
 }
 
 // Returns the hardware name of the machine, as `uname -m` prints it.

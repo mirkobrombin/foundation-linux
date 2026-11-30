@@ -337,6 +337,90 @@ int32_t linux_set_host_name(const fdn_string *name) {
     return sethostname(name->data, name->length) != 0 ? errno : 0;
 }
 
+/* Returns the abbreviation of the local time zone in force at a time, such
+ * as CET or CEST. */
+fdn_string linux_zone_name(int64_t seconds) {
+    struct tm broken;
+    const time_t stamp = (time_t)seconds;
+    tzset();
+    if (localtime_r(&stamp, &broken) == NULL || broken.tm_zone == NULL) {
+        return fdn_string_static("", 0);
+    }
+    return linux_owned_text(broken.tm_zone, strlen(broken.tm_zone));
+}
+
+int32_t linux_utc_time(int64_t seconds, int64_t *year, int64_t *month,
+                       int64_t *day, int64_t *hour, int64_t *minute,
+                       int64_t *second, int64_t *weekday) {
+    struct tm broken;
+    const time_t stamp = (time_t)seconds;
+    if (gmtime_r(&stamp, &broken) == NULL) {
+        return errno != 0 ? errno : EINVAL;
+    }
+    *year = broken.tm_year + 1900;
+    *month = broken.tm_mon + 1;
+    *day = broken.tm_mday;
+    *hour = broken.tm_hour;
+    *minute = broken.tm_min;
+    *second = broken.tm_sec;
+    *weekday = broken.tm_wday;
+    return 0;
+}
+
+int32_t linux_utc_stamp(int64_t year, int64_t month, int64_t day,
+                        int64_t hour, int64_t minute, int64_t second,
+                        int64_t *seconds) {
+    struct tm broken;
+    time_t stamp;
+    memset(&broken, 0, sizeof(broken));
+    broken.tm_year = (int)(year - 1900);
+    broken.tm_mon = (int)(month - 1);
+    broken.tm_mday = (int)day;
+    broken.tm_hour = (int)hour;
+    broken.tm_min = (int)minute;
+    broken.tm_sec = (int)second;
+    errno = 0;
+    stamp = timegm(&broken);
+    if (stamp == (time_t)-1 && errno != 0) {
+        return errno;
+    }
+    *seconds = (int64_t)stamp;
+    return 0;
+}
+
+int32_t linux_set_clock(int64_t seconds, int64_t nanoseconds) {
+    struct timespec moment;
+    moment.tv_sec = (time_t)seconds;
+    moment.tv_nsec = (long)nanoseconds;
+    return clock_settime(CLOCK_REALTIME, &moment) != 0 ? errno : 0;
+}
+
+uint64_t linux_clock_microseconds(void) {
+    struct timespec moment;
+    if (clock_gettime(CLOCK_REALTIME, &moment) != 0 || moment.tv_sec < 0) {
+        return 0;
+    }
+    return (uint64_t)moment.tv_sec * 1000000u +
+           (uint64_t)moment.tv_nsec / 1000u;
+}
+
+/* Makes the C library read the time zone of the system again. It keeps the
+ * zone it read first for as long as TZ does not change, so TZ is changed
+ * and put back. */
+void linux_reload_zone(void) {
+    const char *current = getenv("TZ");
+    char *kept = current != NULL ? strdup(current) : NULL;
+    setenv("TZ", "UTC0", 1);
+    tzset();
+    if (kept != NULL) {
+        setenv("TZ", kept, 1);
+        free(kept);
+    } else {
+        unsetenv("TZ");
+    }
+    tzset();
+}
+
 fdn_string linux_machine(void) {
     struct utsname name;
     if (uname(&name) != 0) {
