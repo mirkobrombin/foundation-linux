@@ -20,7 +20,7 @@ other. `Describe` turns one into a sentence.
 ## Use
 
 ```
-dependency linux 0.2.0 registry foundation
+dependency linux 0.1.1 registry foundation
 ```
 
 ```foundation
