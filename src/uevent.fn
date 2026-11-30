@@ -1,6 +1,7 @@
 package linux
 
 import std.bytes
+import std.text
 
 extern c fn ueventOpenNative(
     listening u32,
@@ -118,4 +119,126 @@ fn RenameInterface(from String, to String) Result<void, Error> {
 // never goes back counts them.
 fn MonotonicMicroseconds() u64 {
     monotonicMicrosecondsNative()
+}
+
+extern c fn deviceWatchNative(
+    matches String,
+    &descriptor i32,
+    &managed i32
+) i32 as linux_device_watch
+extern c fn deviceEventNative(
+    descriptor i32,
+    managed i32,
+    matches String,
+    &code i32
+) String as linux_device_event
+
+// What `DeviceWatch.Next` found.
+struct DeviceEvent {
+    // Holds the properties of the device as `NAME=value` lines, such as
+    // `ACTION=add` and `SUBSYSTEM=usb`.
+    Properties String
+    // Tells that an event was taken; false when none was waiting.
+    Found bool
+    // Tells that the kernel dropped events because they were not taken
+    // in time: look at the devices again instead of trusting the events.
+    Lost bool
+    // Tells that the socket is of no use any more.
+    Broken bool
+}
+
+// A watch on the events of some devices. Where a device manager runs,
+// the events are the ones it announces once a device is set up, and the
+// kernel drops the others before they wake the program; elsewhere they
+// are the kernel's own.
+struct DeviceWatch {
+    // Holds the descriptor to wait on.
+    Descriptor i32
+    managed i32
+    matches String
+
+    // Takes the next event, without waiting.
+    fn Next(self) DeviceEvent {
+        var code i32 = 0
+        const properties = deviceEventNative(
+            self.Descriptor,
+            self.managed,
+            self.matches,
+            &code
+        )
+        DeviceEvent {
+            Properties = properties
+            Found = code == 0
+            Lost = code == 105
+            Broken = code != 0 && code != 11 && code != 105
+        }
+    }
+
+    // Tells that the events come from a device manager, with the kernel
+    // doing the choosing.
+    fn Managed(self) bool {
+        self.managed != 0
+    }
+
+    // Stops watching.
+    fn Close(&self) void {
+        if self.Descriptor >= 0 {
+            CloseDescriptor(self.Descriptor)
+            self.Descriptor = -1
+        }
+    }
+}
+
+// Watches the events of the devices of some subsystems. Each line of
+// `matches` names a subsystem and, after a space, may name a device
+// type: `power_supply`, or `usb usb_device`. No line watches them all.
+fn WatchDevices(matches String) Result<DeviceWatch, Error> {
+    var packed = ""
+    var subsystem = ""
+    var kind = ""
+    var second = false
+    var index u64 = 0
+    const size = text.ByteLen(matches)
+    while index <= size {
+        var code u64 = 10
+        if index < size {
+            const read = text.ByteAt(matches, index) else {
+                return .Err(.Invalid)
+            }
+            code = read
+        }
+        index += 1
+        if code == 10 {
+            if subsystem != "" {
+                packed += subsystem + "\0" + kind + "\0"
+            }
+            subsystem = ""
+            kind = ""
+            second = false
+            continue
+        }
+        if code == 32 {
+            second = true
+            continue
+        }
+        const letter = text.Slice(matches, index - 1, index) else {
+            return .Err(.Invalid)
+        }
+        if second {
+            kind += letter
+        } else {
+            subsystem += letter
+        }
+    }
+    var descriptor i32 = -1
+    var managed i32 = 0
+    const code = deviceWatchNative(packed, &descriptor, &managed)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(
+        DeviceWatch {
+        Descriptor = descriptor
+        managed = managed
+        matches = packed
+    }
+    )
 }

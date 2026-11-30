@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 
 #include <errno.h>
+#include <linux/filter.h>
 #include <linux/netlink.h>
 #include <net/if.h>
 #include <stddef.h>
@@ -267,6 +268,230 @@ int32_t linux_uevent_broadcast(int32_t descriptor, const fdn_string *body,
 }
 
 /* Gives a network interface another name. */
+#define UEVENT_MAGIC 0xfeedcafeu
+#define UEVENT_MATCHES 16
+
+/* Finds the value of a property among `NAME=value` entries that each end
+ * with a NUL byte. */
+static const char *uevent_property(const char *props, size_t length,
+                                   const char *name, size_t *size) {
+    const size_t wanted = strlen(name);
+    size_t at = 0;
+    while (at < length) {
+        const char *entry = props + at;
+        const size_t entry_size = strnlen(entry, length - at);
+        if (entry_size > wanted && entry[wanted] == '=' &&
+            memcmp(entry, name, wanted) == 0) {
+            *size = entry_size - wanted - 1;
+            return entry + wanted + 1;
+        }
+        at += entry_size + 1;
+    }
+    *size = 0;
+    return NULL;
+}
+
+/* Reports whether an event is of a subsystem, and of a device type when
+ * one is asked for, among pairs of the two that each end with a NUL. */
+static int uevent_wanted(const fdn_string *matches, const char *props,
+                         size_t length) {
+    size_t subsystem_size = 0;
+    size_t type_size = 0;
+    const char *subsystem =
+        uevent_property(props, length, "SUBSYSTEM", &subsystem_size);
+    const char *type = uevent_property(props, length, "DEVTYPE", &type_size);
+    size_t at = 0;
+    if (matches->length == 0) {
+        return 1;
+    }
+    while (at < matches->length) {
+        const char *want = matches->data + at;
+        const size_t want_size = strnlen(want, matches->length - at);
+        const char *kind;
+        size_t kind_size;
+        at += want_size + 1;
+        if (at > matches->length) {
+            break;
+        }
+        kind = matches->data + at;
+        kind_size = at < matches->length ? strnlen(kind, matches->length - at) : 0;
+        at += kind_size + 1;
+        if (subsystem == NULL || want_size != subsystem_size ||
+            memcmp(want, subsystem, want_size) != 0) {
+            continue;
+        }
+        if (kind_size == 0 || (type != NULL && kind_size == type_size &&
+                               memcmp(kind, type, kind_size) == 0)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Has the kernel drop the events of other subsystems before they wake
+ * anyone, by the hashes the device manager puts in every message. */
+static int uevent_filter(int descriptor, const fdn_string *matches) {
+    struct sock_filter program[3 + UEVENT_MATCHES * 5];
+    struct sock_fprog attached;
+    size_t count = 2;
+    size_t at = 0;
+    while (at < matches->length) {
+        const char *want = matches->data + at;
+        const size_t want_size = strnlen(want, matches->length - at);
+        const char *kind;
+        size_t kind_size;
+        at += want_size + 1;
+        if (at > matches->length || count + 6 > sizeof(program) / sizeof(program[0])) {
+            return EINVAL;
+        }
+        kind = matches->data + at;
+        kind_size = at < matches->length ? strnlen(kind, matches->length - at) : 0;
+        at += kind_size + 1;
+        program[count++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, 24);
+        if (kind_size == 0) {
+            program[count++] = (struct sock_filter)BPF_JUMP(
+                BPF_JMP | BPF_JEQ | BPF_K,
+                uevent_murmur((const unsigned char *)want, want_size), 0, 1);
+            program[count++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, 0xffffffffu);
+            continue;
+        }
+        program[count++] = (struct sock_filter)BPF_JUMP(
+            BPF_JMP | BPF_JEQ | BPF_K,
+            uevent_murmur((const unsigned char *)want, want_size), 0, 3);
+        program[count++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, 28);
+        program[count++] = (struct sock_filter)BPF_JUMP(
+            BPF_JMP | BPF_JEQ | BPF_K,
+            uevent_murmur((const unsigned char *)kind, kind_size), 0, 1);
+        program[count++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, 0xffffffffu);
+    }
+    program[0] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, 8);
+    program[1] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, UEVENT_MAGIC, 0,
+                                              (unsigned char)(count - 2));
+    program[count++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, 0);
+    attached.len = (unsigned short)count;
+    attached.filter = program;
+    if (setsockopt(descriptor, SOL_SOCKET, SO_ATTACH_FILTER, &attached,
+                   sizeof(attached)) != 0) {
+        return errno;
+    }
+    return 0;
+}
+
+/* Opens a socket for the events of some devices. Where a device manager
+ * runs, its events are taken and the kernel does the choosing; elsewhere
+ * the kernel's own are. `managed` tells which. */
+int32_t linux_device_watch(const fdn_string *matches, int32_t *descriptor,
+                           int32_t *managed) {
+    struct sockaddr_nl address;
+    const int size = 1024 * 1024;
+    const int on = 1;
+    const int opened = socket(AF_NETLINK,
+                              SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK,
+                              NETLINK_KOBJECT_UEVENT);
+    *descriptor = -1;
+    *managed = access("/run/udev/control", F_OK) == 0;
+    if (opened < 0) {
+        return errno;
+    }
+    (void)setsockopt(opened, SOL_SOCKET, SO_RCVBUF, &size, sizeof(size));
+    (void)setsockopt(opened, SOL_SOCKET, SO_PASSCRED, &on, sizeof(on));
+    memset(&address, 0, sizeof(address));
+    address.nl_family = AF_NETLINK;
+    address.nl_groups = *managed ? UEVENT_UDEV : UEVENT_KERNEL;
+    if (*managed && matches->length > 0) {
+        const int code = uevent_filter(opened, matches);
+        if (code != 0) {
+            close(opened);
+            return code;
+        }
+    }
+    if (bind(opened, (struct sockaddr *)&address, sizeof(address)) != 0) {
+        const int code = errno;
+        close(opened);
+        return code;
+    }
+    *descriptor = opened;
+    return 0;
+}
+
+/* Takes one matching event, without waiting, as `NAME=value` lines.
+ * EAGAIN tells that none is waiting and ENOBUFS that some were lost. */
+fdn_string linux_device_event(int32_t descriptor, int32_t managed,
+                              const fdn_string *matches, int32_t *code) {
+    char *buffer = fdn_alloc(UEVENT_LIMIT + 1);
+    fdn_string result = fdn_string_static("", 0);
+    *code = 0;
+    for (;;) {
+        struct sockaddr_nl from;
+        struct iovec part;
+        struct msghdr message;
+        char control[CMSG_SPACE(sizeof(struct ucred))];
+        ssize_t got;
+        size_t start = 0;
+        size_t length;
+        size_t index;
+        memset(&message, 0, sizeof(message));
+        part.iov_base = buffer;
+        part.iov_len = UEVENT_LIMIT;
+        message.msg_name = &from;
+        message.msg_namelen = sizeof(from);
+        message.msg_iov = &part;
+        message.msg_iovlen = 1;
+        message.msg_control = control;
+        message.msg_controllen = sizeof(control);
+        got = recvmsg(descriptor, &message, MSG_DONTWAIT);
+        if (got < 0 && errno == EINTR) {
+            continue;
+        }
+        if (got < 0) {
+            *code = errno;
+            fdn_dealloc(buffer);
+            return result;
+        }
+        if (message.msg_namelen < sizeof(from) || !uevent_from_root(&message)) {
+            continue;
+        }
+        if (managed) {
+            uint32_t offset;
+            uint32_t size;
+            if (from.nl_pid == 0 || (size_t)got < UEVENT_HEADER ||
+                memcmp(buffer, "libudev", 8) != 0) {
+                continue;
+            }
+            memcpy(&offset, buffer + 16, 4);
+            memcpy(&size, buffer + 20, 4);
+            if (offset < UEVENT_HEADER || (uint64_t)offset + size > (uint64_t)got) {
+                continue;
+            }
+            start = offset;
+            length = size;
+        } else {
+            const char *head = memchr(buffer, 0, (size_t)got);
+            if (from.nl_pid != 0 || head == NULL ||
+                memchr(buffer, '@', (size_t)(head - buffer)) == NULL) {
+                continue;
+            }
+            start = (size_t)(head - buffer) + 1;
+            length = (size_t)got - start;
+        }
+        if (!uevent_wanted(matches, buffer + start, length)) {
+            continue;
+        }
+        uevent_clean((unsigned char *)buffer + start, length);
+        memmove(buffer, buffer + start, length);
+        for (index = 0; index < length; index++) {
+            if (buffer[index] == '\0') {
+                buffer[index] = '\n';
+            }
+        }
+        buffer[length] = '\0';
+        result.data = buffer;
+        result.length = length;
+        result.owned = 1;
+        return result;
+    }
+}
+
 int32_t linux_rename_interface(const fdn_string *from, const fdn_string *to) {
     struct ifreq request;
     int handle;

@@ -530,3 +530,19 @@ test "the directories inside a directory are listed in one pass" {
         fail("the scratch directory stays")
     }
 }
+
+test "a watch on device events opens and has nothing waiting" {
+    const opened = WatchDevices("power_supply\nusb usb_device\n")
+    match opened {
+        Err(error): {}
+        Ok(watch): {
+            var held = watch
+            expect(held.Descriptor >= 0)
+            const event = held.Next()
+            expect(!event.Found && !event.Lost && !event.Broken)
+            expect(event.Properties == "")
+            held.Close()
+            expect(held.Descriptor < 0)
+        }
+    }
+}
