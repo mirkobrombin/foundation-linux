@@ -20,9 +20,16 @@
 
 #define LISTEN_STREAM 1
 #define LISTEN_DATAGRAM 2
+#define LISTEN_PACKETS 3
 
 static int listen_type(int32_t kind) {
-    const int type = kind == LISTEN_DATAGRAM ? SOCK_DGRAM : SOCK_STREAM;
+    int type = SOCK_STREAM;
+    if (kind == LISTEN_DATAGRAM) {
+        type = SOCK_DGRAM;
+    }
+    if (kind == LISTEN_PACKETS) {
+        type = SOCK_SEQPACKET;
+    }
     return type | SOCK_CLOEXEC | SOCK_NONBLOCK;
 }
 

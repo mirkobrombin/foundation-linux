@@ -1,4 +1,4 @@
 format foundation.lock/v1
-root linux 0.1.15
+root linux 0.1.16
 target linux
-foreign c linux-native 0.1.15 path native abi c/v1 sha256:0bc85837e8d78dee14c282766076990847af2fbd41d5fabf05bf7ffe5351c854
+foreign c linux-native 0.1.16 path native abi c/v1 sha256:d00b9e4e76a30d0ffa0c6ce27afed74fc2ec7095069f0e290fcb459b0297cc17

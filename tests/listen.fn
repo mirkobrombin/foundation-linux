@@ -280,3 +280,20 @@ test "a process is ended at once and a file is written anew" {
         panic("cannot remove the directory")
     }
 }
+
+test "a socket of ordered messages listens at a path" {
+    const dir = fs.CreateTempDirectory(scratch(), "linux-packets-") else {
+        panic("no scratch directory")
+    }
+    const listener = ListenLocalPackets(dir + "/control") else {
+        panic("cannot listen")
+    }
+    const status = Status(dir + "/control") else {
+        panic("no socket file")
+    }
+    expect((status.Mode & 61440) == 49152)
+    CloseDescriptor(listener)
+    fs.RemoveTree(dir, 64, 8) else {
+        panic("cannot remove the directory")
+    }
+}

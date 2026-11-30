@@ -89,6 +89,14 @@ fn ListenLocal(path String) Result<i32, Error> {
     listening(listenLocalNative(path, 1, 128, &descriptor), descriptor)
 }
 
+// Listens on a Unix socket that carries whole messages in order, at a
+// path or an abstract name, and returns the descriptor. It does not
+// wait, like the one of `ListenLocal`.
+fn ListenLocalPackets(path String) Result<i32, Error> {
+    var descriptor i32 = -1
+    listening(listenLocalNative(path, 3, 128, &descriptor), descriptor)
+}
+
 // Binds a Unix datagram socket to a path or an abstract name and returns
 // the descriptor.
 fn BindLocal(path String) Result<i32, Error> {
