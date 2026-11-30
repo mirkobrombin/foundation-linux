@@ -317,3 +317,9 @@ test "a symbolic link is read as written and resolved to where it leads" {
 test "a program knows the name it was started under" {
     expect(text.ByteLen(InvokedAs()) > 0)
 }
+
+test "the kernel tells its name, its build and the name of the machine" {
+    expect(KernelName() == "Linux")
+    expect(text.ByteLen(KernelVersion()) > 0)
+    expect(text.ByteLen(HostName()) > 0)
+}

@@ -308,6 +308,35 @@ fdn_string linux_invoked_as(void) {
     return linux_owned_text(name, strlen(name));
 }
 
+fdn_string linux_kernel_name(void) {
+    struct utsname name;
+    if (uname(&name) != 0) {
+        return fdn_string_static("", 0);
+    }
+    return linux_owned_text(name.sysname, strlen(name.sysname));
+}
+
+fdn_string linux_kernel_version(void) {
+    struct utsname name;
+    if (uname(&name) != 0) {
+        return fdn_string_static("", 0);
+    }
+    return linux_owned_text(name.version, strlen(name.version));
+}
+
+fdn_string linux_host_name(void) {
+    char name[256];
+    if (gethostname(name, sizeof(name)) != 0) {
+        return fdn_string_static("", 0);
+    }
+    name[sizeof(name) - 1] = '\0';
+    return linux_owned_text(name, strlen(name));
+}
+
+int32_t linux_set_host_name(const fdn_string *name) {
+    return sethostname(name->data, name->length) != 0 ? errno : 0;
+}
+
 fdn_string linux_machine(void) {
     struct utsname name;
     if (uname(&name) != 0) {

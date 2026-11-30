@@ -45,6 +45,10 @@ extern c fn syncFileNative(path String) i32 as linux_sync_file
 extern c fn kernelReleaseNative() String as linux_kernel_release
 
 extern c fn machineNative() String as linux_machine
+extern c fn kernelNameNative() String as linux_kernel_name
+extern c fn kernelVersionNative() String as linux_kernel_version
+extern c fn hostNameNative() String as linux_host_name
+extern c fn setHostNameNative(name String) i32 as linux_set_host_name
 extern c fn invokedAsNative() String as linux_invoked_as
 
 extern c fn kernelLogNative(limit u64) String as linux_kernel_log
@@ -238,6 +242,27 @@ fn KernelRelease() String {
 // meant.
 fn InvokedAs() String {
     invokedAsNative()
+}
+
+// Returns the name of the running kernel, as `uname -s` prints it.
+fn KernelName() String {
+    kernelNameNative()
+}
+
+// Returns the build of the running kernel, as `uname -v` prints it.
+fn KernelVersion() String {
+    kernelVersionNative()
+}
+
+// Returns the name the kernel knows this machine by, or nothing when it
+// cannot be read.
+fn HostName() String {
+    hostNameNative()
+}
+
+// Gives the machine a name in the kernel. It lasts until the next boot.
+fn SetHostName(name String) Result<void, Error> {
+    check(setHostNameNative(name))
 }
 
 // Returns the hardware name of the machine, as `uname -m` prints it.
