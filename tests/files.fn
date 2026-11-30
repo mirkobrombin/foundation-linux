@@ -188,3 +188,15 @@ test "a client connects to a listening Unix socket and gives up on silence" {
         panic("cannot remove the directory")
     }
 }
+
+test "an error gives back the errno value a protocol carries" {
+    const missing = ResolvePath("/no/such/path/here")
+    match missing {
+        Ok(found): panic("a missing path resolved")
+        Err(error): expect(ErrorNumber(error) == 2)
+    }
+    expect(ErrorNumber(errorFor(1)) == 13)
+    expect(ErrorNumber(errorFor(16)) == 16)
+    expect(ErrorNumber(errorFor(24)) == 24)
+    expect(ErrorNumber(errorFor(123)) == 123)
+}

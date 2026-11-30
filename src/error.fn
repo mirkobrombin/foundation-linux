@@ -51,3 +51,18 @@ fn Describe(error Error) String {
         Other(code): "errno " + format.I32(code)
     }
 }
+
+// Returns the errno value of an error, for a protocol that carries it.
+// `Permission` stands for both EPERM and EACCES and returns EACCES.
+fn ErrorNumber(error Error) i32 {
+    match error {
+        NotFound: 2
+        Permission: 13
+        Busy: 16
+        Exists: 17
+        Invalid: 22
+        NoDevice: 19
+        NoMedium: 123
+        Other(code): code
+    }
+}
