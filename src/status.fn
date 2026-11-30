@@ -1,0 +1,120 @@
+package linux
+
+extern c fn statusNative(
+    path String,
+    follow i32,
+    &mode u32,
+    &size u64,
+    &device u64,
+    &major u32,
+    &minor u32
+) i32 as linux_status
+
+extern c fn filesystemMagicNative(
+    path String,
+    &magic u64
+) i32 as linux_filesystem_magic
+
+// What the kernel reports about one file.
+struct FileStatus {
+    // Holds the type and permission bits.
+    Mode u32
+    // Counts the bytes of a regular file.
+    Size u64
+    // Identifies the file system the file lives on.
+    Device u64
+    // Holds the major number of a device node.
+    Major u32
+    // Holds the minor number of a device node.
+    Minor u32
+
+    fn kind(self) u32 {
+        self.Mode & 61440
+    }
+
+    // Reports whether this is a block device node.
+    fn IsBlockDevice(self) bool {
+        self.kind() == 24576
+    }
+
+    // Reports whether this is a character device node.
+    fn IsCharacterDevice(self) bool {
+        self.kind() == 8192
+    }
+
+    // Reports whether this is a directory.
+    fn IsDirectory(self) bool {
+        self.kind() == 16384
+    }
+
+    // Reports whether this is a regular file.
+    fn IsRegular(self) bool {
+        self.kind() == 32768
+    }
+
+    // Reports whether any execute permission bit is set.
+    fn IsExecutable(self) bool {
+        (self.Mode & 73) != 0
+    }
+}
+
+fn status(path String, follow i32) Result<FileStatus, Error> {
+    var mode u32 = 0
+    var size u64 = 0
+    var device u64 = 0
+    var major u32 = 0
+    var minor u32 = 0
+    const code = statusNative(
+        path,
+        follow,
+        &mode,
+        &size,
+        &device,
+        &major,
+        &minor
+    )
+    if code != 0 return .Err(errorFor(code))
+    .Ok(FileStatus {
+        Mode = mode
+        Size = size
+        Device = device
+        Major = major
+        Minor = minor
+    })
+}
+
+// Reports on the file a path leads to, following symbolic links.
+fn Status(path String) Result<FileStatus, Error> {
+    status(path, 1)
+}
+
+// Reports on the path itself, without following a final symbolic link.
+fn LinkStatus(path String) Result<FileStatus, Error> {
+    status(path, 0)
+}
+
+extern c fn fileNumberNative(path String, &number u64) i32 as linux_file_number
+
+// Reports whether two paths name the same file: one file system and one
+// file number.
+fn SameFile(left String, right String) bool {
+    const first = Status(left) else {
+        return false
+    }
+    const second = Status(right) else {
+        return false
+    }
+    var one u64 = 0
+    var other u64 = 0
+    if fileNumberNative(left, &one) != 0 return false
+    if fileNumberNative(right, &other) != 0 return false
+    first.Device == second.Device && one == other
+}
+
+// Returns the magic number of the file system that holds path.
+fn FilesystemMagic(path String) Result<u64, Error> {
+    var magic u64 = 0
+    const code = filesystemMagicNative(path, &magic)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(magic)
+}

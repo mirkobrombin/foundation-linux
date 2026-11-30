@@ -1,0 +1,134 @@
+package linux
+
+import std.bytes
+
+extern c fn readRangeNative(
+    path String,
+    offset u64,
+    length u64,
+    &count u64,
+    &status i32
+) *u8 as linux_read_range
+
+extern c fn releaseNative(buffer *u8) void as linux_release
+
+extern c fn writeWholeNative(
+    path String,
+    data *const u8,
+    length u64
+) i32 as linux_write_whole
+
+extern c fn writeRangeNative(
+    path String,
+    offset u64,
+    data *const u8,
+    length u64
+) i32 as linux_write_range
+
+extern c fn clearImmutableNative(path String) i32 as linux_clear_immutable
+
+extern c fn nvmeHealthNative(
+    path String,
+    &status i32
+) *u8 as linux_nvme_health
+
+// Largest range `ReadRange` returns in one call.
+fn MaxRange() u64 {
+    16777216
+}
+
+// Reads up to length bytes of a file or device starting at offset.
+//
+// Fewer bytes come back when the file ends first.
+fn ReadRange(
+    path String,
+    offset u64,
+    length u64
+) Result<own bytes.Bytes, Error> {
+    if length > MaxRange() return .Err(.Invalid)
+    var count u64 = 0
+    var status i32 = 0
+    // SAFETY: the storage holds `count` bytes or is null; copied, then freed.
+    unsafe {
+        const buffer = readRangeNative(path, offset, length, &count, &status)
+        if isNull(buffer) return .Err(errorFor(status))
+        const copied = bytes.CopyFromRaw(buffer, count)
+        releaseNative(buffer)
+        const value = copied else {
+            return .Err(.Other(5))
+        }
+        return .Ok(value)
+    }
+    .Err(.Invalid)
+}
+
+// Reads the 512 byte health log of an NVMe controller such as /dev/nvme0.
+fn NVMeHealthLog(controller String) Result<own bytes.Bytes, Error> {
+    var status i32 = 0
+    // SAFETY: the storage holds 512 bytes or is null; copied, then freed.
+    unsafe {
+        const buffer = nvmeHealthNative(controller, &status)
+        if isNull(buffer) return .Err(errorFor(status))
+        const copied = bytes.CopyFromRaw(buffer, 512)
+        releaseNative(buffer)
+        const value = copied else {
+            return .Err(.Other(5))
+        }
+        return .Ok(value)
+    }
+    .Err(.Invalid)
+}
+
+// Creates or truncates a file and writes the bytes with a single write, as
+// file systems such as efivarfs require.
+fn WriteWhole(path String, data bytes.Bytes) Result<void, Error> {
+    const size = data.Len() else {
+        return .Err(.Invalid)
+    }
+    if size > MaxRange() return .Err(.Invalid)
+    // SAFETY: `buffer` holds `size` bytes until it is released here.
+    unsafe {
+        const buffer = bufferNative(size)
+        const filled = data.CopyToRaw(buffer, size)
+        var code i32 = 22
+        match filled {
+            Ok: {
+                code = writeWholeNative(path, buffer, size)
+            }
+            Err(error): {}
+        }
+        releaseNative(buffer)
+        return check(code)
+    }
+    .Err(.Invalid)
+}
+
+// Writes the bytes at an offset of a file, creating the file when it does
+// not exist and leaving the rest of it alone.
+fn WriteRange(path String, offset u64, data bytes.Bytes) Result<void, Error> {
+    const size = data.Len() else {
+        return .Err(.Invalid)
+    }
+    if size > MaxRange() return .Err(.Invalid)
+    // SAFETY: `buffer` holds `size` bytes until it is released here.
+    unsafe {
+        const buffer = bufferNative(size)
+        const filled = data.CopyToRaw(buffer, size)
+        var code i32 = 22
+        match filled {
+            Ok: {
+                code = writeRangeNative(path, offset, buffer, size)
+            }
+            Err(error): {}
+        }
+        releaseNative(buffer)
+        return check(code)
+    }
+    .Err(.Invalid)
+}
+
+// Clears the immutable attribute of a file, which efivarfs sets on every
+// variable. A file that does not exist is reported as `NotFound`.
+fn ClearImmutable(path String) Result<void, Error> {
+    check(clearImmutableNative(path))
+}

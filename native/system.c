@@ -1,0 +1,620 @@
+#define _GNU_SOURCE
+
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/klog.h>
+#include <sys/mount.h>
+#include <sys/reboot.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/sysmacros.h>
+#include <sys/utsname.h>
+#include <sys/vfs.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "foundation/library.h"
+
+#define LINUX_TEXT 4096
+
+static int linux_text(const fdn_string *value, char *out, size_t size) {
+    if (value == NULL || value->length >= size ||
+        memchr(value->data, '\0', value->length) != NULL) {
+        return ENAMETOOLONG;
+    }
+    memcpy(out, value->data, value->length);
+    out[value->length] = '\0';
+    return 0;
+}
+
+static int32_t linux_result(int status) {
+    return status == 0 ? 0 : errno;
+}
+
+int32_t linux_mount(const fdn_string *source, const fdn_string *target,
+                    const fdn_string *type, uint64_t flags,
+                    const fdn_string *data) {
+    char src[LINUX_TEXT];
+    char dst[LINUX_TEXT];
+    char kind[256];
+    char options[LINUX_TEXT];
+    if (linux_text(source, src, sizeof(src)) != 0 ||
+        linux_text(target, dst, sizeof(dst)) != 0 ||
+        linux_text(type, kind, sizeof(kind)) != 0 ||
+        linux_text(data, options, sizeof(options)) != 0) {
+        return ENAMETOOLONG;
+    }
+    return linux_result(mount(src, dst, kind[0] != '\0' ? kind : NULL,
+                              (unsigned long)flags,
+                              options[0] != '\0' ? options : NULL));
+}
+
+int32_t linux_unmount(const fdn_string *target, int32_t flags) {
+    char dst[LINUX_TEXT];
+    if (linux_text(target, dst, sizeof(dst)) != 0) {
+        return ENAMETOOLONG;
+    }
+    return linux_result(umount2(dst, flags));
+}
+
+void linux_sync(void) {
+    sync();
+}
+
+int32_t linux_reboot(uint32_t command) {
+    return linux_result(reboot((int)command));
+}
+
+int32_t linux_make_node(const fdn_string *path, uint32_t mode, uint32_t major,
+                        uint32_t minor) {
+    char node[LINUX_TEXT];
+    if (linux_text(path, node, sizeof(node)) != 0) {
+        return ENAMETOOLONG;
+    }
+    return linux_result(mknod(node, (mode_t)mode, makedev(major, minor)));
+}
+
+int32_t linux_change_root(const fdn_string *path) {
+    char root[LINUX_TEXT];
+    if (linux_text(path, root, sizeof(root)) != 0) {
+        return ENAMETOOLONG;
+    }
+    return linux_result(chroot(root));
+}
+
+int32_t linux_change_directory(const fdn_string *path) {
+    char directory[LINUX_TEXT];
+    if (linux_text(path, directory, sizeof(directory)) != 0) {
+        return ENAMETOOLONG;
+    }
+    return linux_result(chdir(directory));
+}
+
+int32_t linux_standard_streams(const fdn_string *path) {
+    char device[LINUX_TEXT];
+    int descriptor;
+    int target;
+    if (linux_text(path, device, sizeof(device)) != 0) {
+        return ENAMETOOLONG;
+    }
+    descriptor = open(device, O_RDWR | O_CLOEXEC);
+    if (descriptor < 0) {
+        return errno;
+    }
+    for (target = 0; target <= 2; ++target) {
+        if (descriptor != target) {
+            (void)dup3(descriptor, target, 0);
+        }
+    }
+    if (descriptor > 2) {
+        (void)close(descriptor);
+    }
+    return 0;
+}
+
+/* arguments holds the argument vector as NUL terminated entries. */
+int32_t linux_execute(const fdn_string *path, const fdn_string *arguments) {
+    char program[LINUX_TEXT];
+    char *vector[256];
+    char *copy;
+    size_t offset = 0;
+    size_t count = 0;
+    if (linux_text(path, program, sizeof(program)) != 0 || arguments == NULL) {
+        return ENAMETOOLONG;
+    }
+    copy = fdn_alloc(arguments->length + 1);
+    memcpy(copy, arguments->data, arguments->length);
+    copy[arguments->length] = '\0';
+    while (offset < arguments->length && count < 255) {
+        vector[count++] = copy + offset;
+        offset += strlen(copy + offset) + 1;
+    }
+    vector[count] = NULL;
+    (void)execv(program, vector);
+    {
+        const int failure = errno;
+        fdn_dealloc(copy);
+        return failure;
+    }
+}
+
+int32_t linux_status(const fdn_string *path, int32_t follow, uint32_t *mode,
+                     uint64_t *size, uint64_t *device, uint32_t *major,
+                     uint32_t *minor) {
+    char name[LINUX_TEXT];
+    struct stat info;
+    int status;
+    if (linux_text(path, name, sizeof(name)) != 0) {
+        return ENAMETOOLONG;
+    }
+    status = follow != 0 ? stat(name, &info) : lstat(name, &info);
+    if (status != 0) {
+        return errno;
+    }
+    *mode = (uint32_t)info.st_mode;
+    *size = (uint64_t)info.st_size;
+    *device = (uint64_t)info.st_dev;
+    *major = major(info.st_rdev);
+    *minor = minor(info.st_rdev);
+    return 0;
+}
+
+int32_t linux_filesystem_magic(const fdn_string *path, uint64_t *magic) {
+    char name[LINUX_TEXT];
+    struct statfs info;
+    if (linux_text(path, name, sizeof(name)) != 0) {
+        return ENAMETOOLONG;
+    }
+    if (statfs(name, &info) != 0) {
+        return errno;
+    }
+    *magic = (uint64_t)(unsigned long)info.f_type;
+    return 0;
+}
+
+int32_t linux_change_mode(const fdn_string *path, uint32_t mode) {
+    char name[LINUX_TEXT];
+    if (linux_text(path, name, sizeof(name)) != 0) {
+        return ENAMETOOLONG;
+    }
+    return linux_result(chmod(name, (mode_t)mode));
+}
+
+int32_t linux_symbolic_link(const fdn_string *target, const fdn_string *path) {
+    char destination[LINUX_TEXT];
+    char name[LINUX_TEXT];
+    if (linux_text(target, destination, sizeof(destination)) != 0 ||
+        linux_text(path, name, sizeof(name)) != 0) {
+        return ENAMETOOLONG;
+    }
+    return linux_result(symlink(destination, name));
+}
+
+int32_t linux_hard_link(const fdn_string *source, const fdn_string *path) {
+    char origin[LINUX_TEXT];
+    char name[LINUX_TEXT];
+    if (linux_text(source, origin, sizeof(origin)) != 0 ||
+        linux_text(path, name, sizeof(name)) != 0) {
+        return ENAMETOOLONG;
+    }
+    return linux_result(link(origin, name));
+}
+
+int32_t linux_file_number(const fdn_string *path, uint64_t *number) {
+    char name[LINUX_TEXT];
+    struct stat info;
+    if (linux_text(path, name, sizeof(name)) != 0) {
+        return ENAMETOOLONG;
+    }
+    if (stat(name, &info) != 0) {
+        return errno;
+    }
+    *number = (uint64_t)info.st_ino;
+    return 0;
+}
+
+int32_t linux_sync_file(const fdn_string *path) {
+    char name[LINUX_TEXT];
+    int descriptor;
+    int status;
+    if (linux_text(path, name, sizeof(name)) != 0) {
+        return ENAMETOOLONG;
+    }
+    descriptor = open(name, O_RDONLY | O_CLOEXEC);
+    if (descriptor < 0) {
+        return errno;
+    }
+    status = fsync(descriptor) != 0 && errno != EINVAL && errno != ENOTSUP ? errno : 0;
+    close(descriptor);
+    return status;
+}
+
+static fdn_string linux_owned_text(const char *source, size_t length) {
+    fdn_string value;
+    char *copy = fdn_alloc(length + 1);
+    size_t index;
+    for (index = 0; index < length; ++index) {
+        const unsigned char byte = (unsigned char)source[index];
+        copy[index] = (byte == 0 || byte >= 0x80) ? '?' : (char)byte;
+    }
+    copy[length] = '\0';
+    value.data = copy;
+    value.length = length;
+    value.owned = 1;
+    return value;
+}
+
+fdn_string linux_kernel_release(void) {
+    struct utsname name;
+    if (uname(&name) != 0) {
+        return fdn_string_static("", 0);
+    }
+    return linux_owned_text(name.release, strlen(name.release));
+}
+
+fdn_string linux_machine(void) {
+    struct utsname name;
+    if (uname(&name) != 0) {
+        return fdn_string_static("", 0);
+    }
+    return linux_owned_text(name.machine, strlen(name.machine));
+}
+
+/* Returns the tail of the kernel log, at most limit bytes, as ASCII. */
+fdn_string linux_kernel_log(uint64_t limit) {
+    const int total = klogctl(10, NULL, 0);
+    char *buffer;
+    int length;
+    fdn_string value;
+    size_t start = 0;
+    if (total <= 0) {
+        return fdn_string_static("", 0);
+    }
+    buffer = fdn_alloc((size_t)total);
+    length = klogctl(3, buffer, total);
+    if (length <= 0) {
+        fdn_dealloc(buffer);
+        return fdn_string_static("", 0);
+    }
+    if ((uint64_t)length > limit) {
+        start = (size_t)length - (size_t)limit;
+    }
+    value = linux_owned_text(buffer + start, (size_t)length - start);
+    fdn_dealloc(buffer);
+    return value;
+}
+
+int32_t linux_open(const fdn_string *path, int32_t flags, int32_t *descriptor) {
+    char name[LINUX_TEXT];
+    int opened;
+    if (linux_text(path, name, sizeof(name)) != 0) {
+        return ENAMETOOLONG;
+    }
+    opened = open(name, flags | O_CLOEXEC);
+    if (opened < 0) {
+        return errno;
+    }
+    *descriptor = opened;
+    return 0;
+}
+
+void linux_close(int32_t descriptor) {
+    (void)close(descriptor);
+}
+
+int64_t linux_read_at(int32_t descriptor, uint8_t *buffer, uint64_t length,
+                      uint64_t offset) {
+    const ssize_t count = pread(descriptor, buffer, (size_t)length,
+                                (off_t)offset);
+    return count < 0 ? -(int64_t)errno : (int64_t)count;
+}
+
+int64_t linux_write_at(int32_t descriptor, const uint8_t *buffer,
+                       uint64_t length, uint64_t offset) {
+    const ssize_t count = pwrite(descriptor, buffer, (size_t)length,
+                                 (off_t)offset);
+    return count < 0 ? -(int64_t)errno : (int64_t)count;
+}
+
+int32_t linux_control(int32_t descriptor, uint64_t request, uint8_t *argument) {
+    return ioctl(descriptor, (unsigned long)request, argument) < 0 ? errno : 0;
+}
+
+int32_t linux_control_value(int32_t descriptor, uint64_t request,
+                            uint64_t value, int64_t *result) {
+    const int status = ioctl(descriptor, (unsigned long)request,
+                             (unsigned long)value);
+    if (status < 0) {
+        return errno;
+    }
+    *result = status;
+    return 0;
+}
+
+int32_t linux_control_read64(int32_t descriptor, uint64_t request,
+                             uint64_t *value) {
+    return ioctl(descriptor, (unsigned long)request, value) < 0 ? errno : 0;
+}
+
+int32_t linux_fsync(int32_t descriptor) {
+    return linux_result(fsync(descriptor));
+}
+
+uint32_t linux_user(void) {
+    return (uint32_t)getuid();
+}
+
+/* Reads up to length bytes at offset into fresh storage owned by the caller,
+ * to be released with linux_release. Returns NULL and sets *status on error. */
+uint8_t *linux_read_range(const fdn_string *path, uint64_t offset,
+                          uint64_t length, uint64_t *count, int32_t *status) {
+    char name[LINUX_TEXT];
+    uint8_t *buffer;
+    uint64_t done = 0;
+    int descriptor;
+    *count = 0;
+    *status = 0;
+    if (linux_text(path, name, sizeof(name)) != 0) {
+        *status = ENAMETOOLONG;
+        return NULL;
+    }
+    descriptor = open(name, O_RDONLY | O_CLOEXEC);
+    if (descriptor < 0) {
+        *status = errno;
+        return NULL;
+    }
+    buffer = fdn_alloc(length > 0 ? (size_t)length : 1);
+    while (done < length) {
+        const ssize_t got = pread(descriptor, buffer + done,
+                                  (size_t)(length - done),
+                                  (off_t)(offset + done));
+        if (got < 0 && errno == EINTR) {
+            continue;
+        }
+        if (got < 0) {
+            *status = errno;
+            break;
+        }
+        if (got == 0) {
+            break;
+        }
+        done += (uint64_t)got;
+    }
+    (void)close(descriptor);
+    if (*status != 0) {
+        fdn_dealloc(buffer);
+        return NULL;
+    }
+    *count = done;
+    return buffer;
+}
+
+void linux_release(uint8_t *buffer) {
+    fdn_dealloc(buffer);
+}
+
+uint8_t *linux_buffer(uint64_t size) {
+    uint8_t *buffer = fdn_alloc(size > 0 ? (size_t)size : 1);
+    memset(buffer, 0, (size_t)size);
+    return buffer;
+}
+
+void linux_pause(uint64_t milliseconds) {
+    struct timespec wait;
+    wait.tv_sec = (time_t)(milliseconds / 1000);
+    wait.tv_nsec = (long)(milliseconds % 1000) * 1000000L;
+    while (nanosleep(&wait, &wait) != 0 && errno == EINTR) {
+    }
+}
+
+int32_t linux_load_module(const fdn_string *path, const fdn_string *parameters) {
+    char name[LINUX_TEXT];
+    char options[LINUX_TEXT];
+    int descriptor;
+    long status;
+    int failure = 0;
+    if (linux_text(path, name, sizeof(name)) != 0 ||
+        linux_text(parameters, options, sizeof(options)) != 0) {
+        return ENAMETOOLONG;
+    }
+    descriptor = open(name, O_RDONLY | O_CLOEXEC);
+    if (descriptor < 0) {
+        return errno;
+    }
+    status = syscall(SYS_finit_module, descriptor, options, 0);
+    if (status != 0) {
+        failure = errno;
+    }
+    (void)close(descriptor);
+    return failure;
+}
+
+struct linux_nvme_admin {
+    uint8_t opcode;
+    uint8_t flags;
+    uint16_t reserved;
+    uint32_t nsid;
+    uint32_t cdw2;
+    uint32_t cdw3;
+    uint64_t metadata;
+    uint64_t address;
+    uint32_t metadata_length;
+    uint32_t data_length;
+    uint32_t cdw10;
+    uint32_t cdw11;
+    uint32_t cdw12;
+    uint32_t cdw13;
+    uint32_t cdw14;
+    uint32_t cdw15;
+    uint32_t timeout_ms;
+    uint32_t result;
+};
+
+/* Reads the 512 byte SMART log of an NVMe controller into fresh storage,
+ * released with linux_release. Returns NULL and sets *status on failure. */
+uint8_t *linux_nvme_health(const fdn_string *path, int32_t *status) {
+    char name[LINUX_TEXT];
+    struct linux_nvme_admin command;
+    uint8_t *buffer;
+    int descriptor;
+    *status = 0;
+    if (linux_text(path, name, sizeof(name)) != 0) {
+        *status = ENAMETOOLONG;
+        return NULL;
+    }
+    descriptor = open(name, O_RDONLY | O_CLOEXEC);
+    if (descriptor < 0) {
+        *status = errno;
+        return NULL;
+    }
+    buffer = fdn_alloc(512);
+    memset(buffer, 0, 512);
+    memset(&command, 0, sizeof(command));
+    command.opcode = 0x02;
+    command.nsid = 0xffffffffU;
+    command.address = (uint64_t)(uintptr_t)buffer;
+    command.data_length = 512;
+    command.cdw10 = ((512U / 4U - 1U) << 16) | 0x02U;
+    command.timeout_ms = 2000;
+    if (ioctl(descriptor, 0xC0484E41UL, &command) < 0) {
+        *status = errno;
+    }
+    (void)close(descriptor);
+    if (*status != 0) {
+        fdn_dealloc(buffer);
+        return NULL;
+    }
+    return buffer;
+}
+
+/* Runs a program with this process's standard streams and waits for it.
+ * arguments is the argument vector as NUL terminated entries. Returns the
+ * exit status, 128 plus the signal number, or a negative errno. */
+int32_t linux_run_attached(const fdn_string *path, const fdn_string *arguments) {
+    char program[LINUX_TEXT];
+    char *vector[256];
+    char *copy;
+    size_t offset = 0;
+    size_t count = 0;
+    pid_t child;
+    int status = 0;
+    if (linux_text(path, program, sizeof(program)) != 0 || arguments == NULL) {
+        return -ENAMETOOLONG;
+    }
+    copy = fdn_alloc(arguments->length + 1);
+    memcpy(copy, arguments->data, arguments->length);
+    copy[arguments->length] = '\0';
+    while (offset < arguments->length && count < 255) {
+        vector[count++] = copy + offset;
+        offset += strlen(copy + offset) + 1;
+    }
+    vector[count] = NULL;
+    child = fork();
+    if (child < 0) {
+        const int failure = errno;
+        fdn_dealloc(copy);
+        return -failure;
+    }
+    if (child == 0) {
+        (void)execv(program, vector);
+        _exit(127);
+    }
+    fdn_dealloc(copy);
+    while (waitpid(child, &status, 0) < 0) {
+        if (errno != EINTR) {
+            return -errno;
+        }
+    }
+    if (WIFSIGNALED(status)) {
+        return 128 + WTERMSIG(status);
+    }
+    return WEXITSTATUS(status);
+}
+
+uint32_t linux_process(void) {
+    return (uint32_t)getpid();
+}
+
+/* Creates or truncates a file and writes the bytes with one write call, as
+ * efivarfs requires. */
+int32_t linux_write_whole(const fdn_string *path, const uint8_t *data,
+                          uint64_t length) {
+    char name[LINUX_TEXT];
+    int descriptor;
+    ssize_t written;
+    int failure = 0;
+    if (linux_text(path, name, sizeof(name)) != 0) {
+        return ENAMETOOLONG;
+    }
+    descriptor = open(name, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+    if (descriptor < 0) {
+        return errno;
+    }
+    written = write(descriptor, data, (size_t)length);
+    if (written < 0) {
+        failure = errno;
+    } else if ((uint64_t)written != length) {
+        failure = EIO;
+    }
+    if (close(descriptor) != 0 && failure == 0) {
+        failure = errno;
+    }
+    return failure;
+}
+
+/* Writes the bytes at an offset of a file, creating the file when absent. */
+int32_t linux_write_range(const fdn_string *path, uint64_t offset,
+                          const uint8_t *data, uint64_t length) {
+    char name[LINUX_TEXT];
+    int descriptor;
+    uint64_t done = 0;
+    int failure = 0;
+    if (linux_text(path, name, sizeof(name)) != 0) {
+        return ENAMETOOLONG;
+    }
+    descriptor = open(name, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+    if (descriptor < 0) {
+        return errno;
+    }
+    while (done < length && failure == 0) {
+        ssize_t written = pwrite(descriptor, data + done, (size_t)(length - done),
+                                 (off_t)(offset + done));
+        if (written < 0 && errno != EINTR) {
+            failure = errno;
+        } else if (written == 0) {
+            failure = EIO;
+        } else if (written > 0) {
+            done += (uint64_t)written;
+        }
+    }
+    if (close(descriptor) != 0 && failure == 0) {
+        failure = errno;
+    }
+    return failure;
+}
+
+/* Clears the immutable attribute efivarfs sets on a variable. */
+int32_t linux_clear_immutable(const fdn_string *path) {
+    char name[LINUX_TEXT];
+    int descriptor;
+    int flags = 0;
+    if (linux_text(path, name, sizeof(name)) != 0) {
+        return ENAMETOOLONG;
+    }
+    descriptor = open(name, O_RDONLY | O_CLOEXEC);
+    if (descriptor < 0) {
+        return errno;
+    }
+    if (ioctl(descriptor, 0x80086601UL, &flags) == 0) {
+        flags &= ~0x00000010;
+        (void)ioctl(descriptor, 0x40086602UL, &flags);
+    }
+    (void)close(descriptor);
+    return 0;
+}

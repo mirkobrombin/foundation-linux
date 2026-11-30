@@ -1,0 +1,173 @@
+package linux
+
+import std.bytes
+import std.env
+import std.fs
+import std.text
+
+fn scratch() String {
+    const configured = env.Get("TMPDIR") else {
+        return "/tmp"
+    }
+    match configured {
+        None: "/tmp"
+        Some(path): text.Copy(path)
+    }
+}
+
+test "the kernel names its release and machine" {
+    const release = KernelRelease()
+    const machine = Machine()
+    expect(text.ByteLen(release) > 2)
+    expect(text.ByteLen(machine) > 2)
+}
+
+test "a missing mount point is reported as not found" {
+    const result = Mount("tmpfs", "/definitely/not/here", "tmpfs", 0, "")
+    match result {
+        Ok: fail("mounted on a missing directory")
+        Err(error): match error {
+            NotFound: pass()
+            Permission: pass()
+            _: fail("unexpected error")
+        }
+    }
+}
+
+test "inside a private namespace a tmpfs mounts, holds files and unmounts" {
+    if User() != 0 {
+        pass()
+        return
+    }
+    const dir = fs.CreateTempDirectory(scratch(), "linux-") else {
+        fail("no scratch directory")
+    }
+    Mount("tmpfs", dir, "tmpfs", NoSetUser() | NoDevices(), "mode=0755") else {
+        fail("the tmpfs did not mount")
+    }
+    fs.WriteTextAtomic(dir + "/probe", "ok", 16) else {
+        fail("cannot write on the tmpfs")
+    }
+    SymbolicLink("probe", dir + "/link") else {
+        fail("cannot create a symbolic link")
+    }
+    const linked = fs.ReadTextSync(dir + "/link", 16) else {
+        fail("cannot read through the link")
+    }
+    expect(linked == "ok")
+    Unmount(dir, 0) else {
+        fail("the tmpfs did not unmount")
+    }
+    const left = fs.Exists(dir + "/probe") else {
+        fail("cannot look at the directory")
+    }
+    expect(!left)
+}
+
+test "a range of a file comes back as bytes" {
+    const dir = fs.CreateTempDirectory(scratch(), "linux-") else {
+        fail("no scratch directory")
+    }
+    fs.WriteTextAtomic(dir + "/data", "0123456789", 64) else {
+        fail("cannot write the fixture")
+    }
+    const part = ReadRange(dir + "/data", 3, 4) else {
+        fail("the range was not read")
+    }
+    const content = part.Text() else {
+        fail("the range is not text")
+    }
+    expect(content == "3456")
+    const tail = ReadRange(dir + "/data", 8, 100) else {
+        fail("the tail was not read")
+    }
+    const size = tail.Len() else {
+        fail("the tail has no length")
+    }
+    expect(size == 2)
+    const missing = ReadRange(dir + "/nope", 0, 4)
+    match missing {
+        Ok(value): fail("read a missing file")
+        Err(error): pass()
+    }
+}
+
+test "status tells files, directories and devices apart" {
+    const directory = Status("/proc") else {
+        fail("no status for /proc")
+    }
+    expect(directory.IsDirectory())
+    const device = Status("/dev/null") else {
+        fail("no status for /dev/null")
+    }
+    expect(device.IsCharacterDevice())
+    expect(device.Major == 1 && device.Minor == 3)
+    const magic = FilesystemMagic("/proc") else {
+        fail("no file system magic for /proc")
+    }
+    expect(magic == 40864)
+    const missing = Status("/definitely/not/here")
+    match missing {
+        Ok(value): fail("status of a missing path")
+        Err(error): pass()
+    }
+}
+
+test "a control request on a device returns what the kernel answers" {
+    const opened = Open("/dev/null", .Read) else {
+        fail("cannot open /dev/null")
+    }
+    const answer = opened.ControlValue(21523, 0)
+    match answer {
+        Ok(value): fail("/dev/null accepted a terminal request")
+        Err(error): pass()
+    }
+}
+
+test "a hard link is the same file as its source" {
+    const directory = fs.CreateTempDirectory(scratch(), "linux-") else {
+        panic("cannot create a directory")
+    }
+    const source = directory + "/a"
+    fs.WriteTextAtomic(source, "x", 16) else {
+        panic("cannot write the source")
+    }
+    HardLink(source, directory + "/b") else {
+        panic("cannot link")
+    }
+    fs.CopyFile(source, directory + "/c") else {
+        panic("cannot copy the source")
+    }
+    expect(SameFile(source, directory + "/b"))
+    expect(!SameFile(source, directory + "/c"))
+    expect(!SameFile(source, directory + "/absent"))
+    SyncPath(directory) else {
+        panic("cannot sync the directory")
+    }
+    fs.RemoveTree(directory, 16, 16) else {
+        panic("cannot remove the directory")
+    }
+}
+
+test "bytes are written at an offset and read back from it" {
+    const dir = fs.CreateTempDirectory(scratch(), "linux-") else {
+        panic("cannot create a directory")
+    }
+    const path = dir + "/ranged"
+    WriteRange(path, 0, bytes.FromText("hello world")) else {
+        panic("cannot write the start")
+    }
+    WriteRange(path, 6, bytes.FromText("there")) else {
+        panic("cannot write the middle")
+    }
+    const read = ReadRange(path, 0, 64) else {
+        panic("cannot read back")
+    }
+    const content = read.Text() else {
+        panic("not a text")
+    }
+    expect(content == "hello there")
+    fs.RemoveTree(dir, 16, 16) else {
+        panic("cannot remove the directory")
+    }
+}

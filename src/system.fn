@@ -1,0 +1,247 @@
+package linux
+
+extern c fn mountNative(
+    source String,
+    target String,
+    kind String,
+    flags u64,
+    data String
+) i32 as linux_mount
+
+extern c fn unmountNative(target String, flags i32) i32 as linux_unmount
+
+extern c fn syncNative() void as linux_sync
+
+extern c fn rebootNative(command u32) i32 as linux_reboot
+
+extern c fn makeNodeNative(
+    path String,
+    mode u32,
+    major u32,
+    minor u32
+) i32 as linux_make_node
+
+extern c fn changeRootNative(path String) i32 as linux_change_root
+
+extern c fn changeDirectoryNative(path String) i32 as linux_change_directory
+
+extern c fn standardStreamsNative(path String) i32 as linux_standard_streams
+
+extern c fn executeNative(path String, arguments String) i32 as linux_execute
+
+extern c fn changeModeNative(path String, mode u32) i32 as linux_change_mode
+
+extern c fn symbolicLinkNative(
+    target String,
+    path String
+) i32 as linux_symbolic_link
+
+extern c fn hardLinkNative(source String, path String) i32 as linux_hard_link
+
+extern c fn syncFileNative(path String) i32 as linux_sync_file
+
+extern c fn kernelReleaseNative() String as linux_kernel_release
+
+extern c fn machineNative() String as linux_machine
+
+extern c fn kernelLogNative(limit u64) String as linux_kernel_log
+
+extern c fn userNative() u32 as linux_user
+
+extern c fn pauseNative(milliseconds u64) void as linux_pause
+
+extern c fn runAttachedNative(
+    path String,
+    arguments String
+) i32 as linux_run_attached
+
+extern c fn processNative() u32 as linux_process
+
+extern c fn loadModuleNative(
+    path String,
+    parameters String
+) i32 as linux_load_module
+
+// Mount flag: do not allow writes.
+fn ReadOnly() u64 {
+    1
+}
+
+// Mount flag: ignore set-user-ID bits.
+fn NoSetUser() u64 {
+    2
+}
+
+// Mount flag: do not interpret device nodes.
+fn NoDevices() u64 {
+    4
+}
+
+// Mount flag: do not allow programs to run.
+fn NoExecute() u64 {
+    8
+}
+
+// Mount flag: change the options of an existing mount.
+fn Remount() u64 {
+    32
+}
+
+// Mount flag: make a directory tree visible at a second place.
+fn BindMount() u64 {
+    4096
+}
+
+// Mount flag: move a mount to another place.
+fn MoveMount() u64 {
+    8192
+}
+
+// Unmount flag: detach now and clean up when the mount is no longer busy.
+fn Detach() i32 {
+    2
+}
+
+// Mounts a file system; empty `kind` and `data` are passed as absent.
+fn Mount(
+    source String,
+    target String,
+    kind String,
+    flags u64,
+    data String
+) Result<void, Error> {
+    check(mountNative(source, target, kind, flags, data))
+}
+
+// Unmounts the file system at target.
+fn Unmount(target String, flags i32) Result<void, Error> {
+    check(unmountNative(target, flags))
+}
+
+// Writes every cached change to its device.
+fn Sync() void {
+    syncNative()
+}
+
+// Restarts the machine without returning when it succeeds.
+fn Restart() Result<void, Error> {
+    check(rebootNative(19088743))
+}
+
+// Powers the machine off without returning when it succeeds.
+fn PowerOff() Result<void, Error> {
+    check(rebootNative(1126301404))
+}
+
+// Creates a character device node.
+fn MakeCharacterDevice(
+    path String,
+    permissions u32,
+    major u32,
+    minor u32
+) Result<void, Error> {
+    check(makeNodeNative(path, 8192 + permissions, major, minor))
+}
+
+// Creates a block device node.
+fn MakeBlockDevice(
+    path String,
+    permissions u32,
+    major u32,
+    minor u32
+) Result<void, Error> {
+    check(makeNodeNative(path, 24576 + permissions, major, minor))
+}
+
+// Makes path the root directory of this process.
+fn ChangeRoot(path String) Result<void, Error> {
+    check(changeRootNative(path))
+}
+
+// Makes path the working directory of this process.
+fn ChangeDirectory(path String) Result<void, Error> {
+    check(changeDirectoryNative(path))
+}
+
+// Points standard input, output and error at a device such as the console.
+fn StandardStreams(path String) Result<void, Error> {
+    check(standardStreamsNative(path))
+}
+
+// Replaces this process with a program.
+//
+// `arguments` is the whole argument vector, program name first, with a NUL
+// byte after every entry. The call returns only when it failed.
+fn Execute(path String, arguments String) Error {
+    errorFor(executeNative(path, arguments))
+}
+
+// Sets the permission bits of a file.
+fn ChangeMode(path String, mode u32) Result<void, Error> {
+    check(changeModeNative(path, mode))
+}
+
+// Creates a symbolic link at path that points to target.
+fn SymbolicLink(target String, path String) Result<void, Error> {
+    check(symbolicLinkNative(target, path))
+}
+
+// Gives the file at source a second name, path, on the same file system.
+fn HardLink(source String, path String) Result<void, Error> {
+    check(hardLinkNative(source, path))
+}
+
+// Waits until the file or directory at path has reached the disk.
+fn SyncPath(path String) Result<void, Error> {
+    check(syncFileNative(path))
+}
+
+// Returns the release of the running kernel, as `uname -r` prints it.
+fn KernelRelease() String {
+    kernelReleaseNative()
+}
+
+// Returns the hardware name of the machine, as `uname -m` prints it.
+fn Machine() String {
+    machineNative()
+}
+
+// Returns the end of the kernel log, at most limit bytes, as ASCII.
+fn KernelLog(limit u64) String {
+    kernelLogNative(limit)
+}
+
+// Returns the numeric id of the user running this process.
+fn User() u32 {
+    userNative()
+}
+
+// Stops this thread for the given number of milliseconds.
+//
+// It does not suspend a task: use it only where nothing else has to run.
+fn Pause(milliseconds u64) void {
+    pauseNative(milliseconds)
+}
+
+// Loads a kernel module from its file.
+//
+// A module that is already loaded is reported as `Exists`.
+fn LoadModule(path String, parameters String) Result<void, Error> {
+    check(loadModuleNative(path, parameters))
+}
+
+// Runs a program on this process's own terminal and waits for it to end.
+//
+// `arguments` is the whole argument vector, program name first, with a NUL
+// byte after every entry. The result is the exit status, or 128 plus the
+// signal that ended the program.
+fn RunAttached(path String, arguments String) Result<i32, Error> {
+    const status = runAttachedNative(path, arguments)
+    if status < 0 return .Err(errorFor(-status))
+    .Ok(status)
+}
+
+// Returns the id of this process.
+fn Process() u32 {
+    processNative()
+}

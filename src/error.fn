@@ -1,0 +1,53 @@
+package linux
+
+import std.format
+
+// Tells why the kernel refused an operation.
+enum Error {
+    // The path or device does not exist.
+    NotFound
+    // The caller may not do this.
+    Permission
+    // The target is in use.
+    Busy
+    // The target already exists.
+    Exists
+    // An argument was not acceptable.
+    Invalid
+    // The device is not there or not ready.
+    NoDevice
+    // The drive holds no medium.
+    NoMedium
+    // Any other failure, with its errno value.
+    Other(code i32)
+}
+
+fn errorFor(code i32) Error {
+    if code == 2 return .NotFound
+    if code == 1 || code == 13 return .Permission
+    if code == 16 return .Busy
+    if code == 17 return .Exists
+    if code == 22 return .Invalid
+    if code == 6 || code == 19 return .NoDevice
+    if code == 123 return .NoMedium
+    .Other(code)
+}
+
+fn check(code i32) Result<void, Error> {
+    if code == 0 return .Ok
+    .Err(errorFor(code))
+}
+
+// Describes an error in a few words for a log line.
+fn Describe(error Error) String {
+    match error {
+        NotFound: "no such file or directory"
+        Permission: "permission denied"
+        Busy: "device or resource busy"
+        Exists: "file exists"
+        Invalid: "invalid argument"
+        NoDevice: "no such device"
+        NoMedium: "no medium found"
+        Other(code): "errno " + format.I32(code)
+    }
+}

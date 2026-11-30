@@ -1,0 +1,111 @@
+package linux
+
+import std.bytes
+
+extern c fn openNative(
+    path String,
+    flags i32,
+    &descriptor i32
+) i32 as linux_open
+
+extern c fn closeNative(descriptor i32) void as linux_close
+
+extern c fn controlNative(
+    descriptor i32,
+    request u64,
+    argument *u8
+) i32 as linux_control
+
+extern c fn controlValueNative(
+    descriptor i32,
+    request u64,
+    value u64,
+    &result i64
+) i32 as linux_control_value
+
+extern c fn bufferNative(size u64) *u8 as linux_buffer
+
+// Tells how a file or device is opened.
+enum Access {
+    // Open for reading only.
+    Read
+    // Open for reading and writing.
+    ReadWrite
+}
+
+// An open file or device, closed when its owner goes away.
+struct File {
+    descriptor i32
+
+    // Returns the kernel descriptor, for requests that name another file.
+    fn Descriptor(self) i32 {
+        self.descriptor
+    }
+
+    // Sends a control request that passes one integer and returns one.
+    fn ControlValue(self, request u64, value u64) Result<i64, Error> {
+        var result i64 = 0
+        const fd = self.descriptor
+        const code = controlValueNative(fd, request, value, &result)
+        if code != 0 return .Err(errorFor(code))
+        .Ok(result)
+    }
+
+    // Sends a control request whose argument is a structure in memory.
+    //
+    // The structure starts with `payload` and is zero-filled up to `size`
+    // bytes; what the kernel left in it comes back.
+    fn Control(
+        self,
+        request u64,
+        payload bytes.Bytes,
+        size u64
+    ) Result<own bytes.Bytes, Error> {
+        const length = payload.Len() else {
+            return .Err(.Invalid)
+        }
+        if length > size || size > MaxRange() return .Err(.Invalid)
+        // SAFETY: `buffer` holds `size` zeroed bytes until it is released here.
+        unsafe {
+            const buffer = bufferNative(size)
+            const filled = payload.CopyToRaw(buffer, size)
+            var code i32 = 22
+            match filled {
+                Ok: {
+                    code = controlNative(self.descriptor, request, buffer)
+                }
+                Err(error): {}
+            }
+            const reply = bytes.CopyFromRaw(buffer, size)
+            releaseNative(buffer)
+            const value = reply else {
+                return .Err(.Other(5))
+            }
+            if code != 0 return .Err(errorFor(code))
+            return .Ok(value)
+        }
+        .Err(.Invalid)
+    }
+
+    fn drop(&self) void {
+        const descriptor = replace self.descriptor with -1
+        if descriptor >= 0 {
+            closeNative(descriptor)
+        }
+    }
+}
+
+fn accessFlags(access Access) i32 {
+    match access {
+        Read: 0
+        ReadWrite: 2
+    }
+}
+
+// Opens a file or device.
+fn Open(path String, access Access) Result<own File, Error> {
+    var descriptor i32 = -1
+    const code = openNative(path, accessFlags(access), &descriptor)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(own File { descriptor = descriptor })
+}

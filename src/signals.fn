@@ -1,0 +1,30 @@
+package linux
+
+extern c fn holdTerminationNative() i32 as linux_hold_termination
+
+@blocking
+extern c fn waitTerminationNative() i32 as linux_wait_termination
+
+extern c fn raiseTerminationNative() i32 as linux_raise_termination
+
+// Keeps SIGTERM and SIGINT from ending the process until a task waits for
+// them.
+//
+// Call it at the start of `main`, before the first `spawn`: threads created
+// later inherit the blocked signals, so only `WaitTermination` sees them.
+fn HoldTermination() bool {
+    holdTerminationNative() == 0
+}
+
+// Waits until the process is asked to end and returns the signal number.
+//
+// A negative value reports that waiting failed.
+task WaitTermination() i32 {
+    const received = waitTerminationNative()
+    received
+}
+
+// Asks this process to end, waking a pending `WaitTermination`.
+fn RequestTermination() bool {
+    raiseTerminationNative() == 0
+}

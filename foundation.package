@@ -1,0 +1,10 @@
+format foundation.package/v1
+name linux
+version 0.1.0
+language 1
+fcs strict
+source src
+test_source tests
+native_source native/signals.c target linux
+native_source native/system.c target linux
+foreign c linux-native 0.1.0 path native abi c/v1
