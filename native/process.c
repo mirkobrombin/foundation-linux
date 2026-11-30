@@ -10,6 +10,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <sys/socket.h>
 #include <string.h>
 #include <sys/epoll.h>
 #include <sys/resource.h>
@@ -743,6 +744,92 @@ int32_t linux_descriptor_write(int32_t descriptor, const uint8_t *data,
         return errno;
     }
     *count = (uint64_t)put;
+    return 0;
+}
+
+/* Writes bytes to a socket and hands one descriptor over with them. */
+int32_t linux_descriptor_write_with(int32_t descriptor, const uint8_t *data,
+                                    uint64_t length, int32_t passed,
+                                    uint64_t *count) {
+    struct iovec part;
+    struct msghdr message;
+    union {
+        char bytes[CMSG_SPACE(sizeof(int))];
+        struct cmsghdr align;
+    } control;
+    struct cmsghdr *header;
+    ssize_t put;
+    *count = 0;
+    memset(&message, 0, sizeof(message));
+    memset(&control, 0, sizeof(control));
+    part.iov_base = (void *)data;
+    part.iov_len = (size_t)length;
+    message.msg_iov = &part;
+    message.msg_iovlen = 1;
+    message.msg_control = control.bytes;
+    message.msg_controllen = sizeof(control.bytes);
+    header = CMSG_FIRSTHDR(&message);
+    header->cmsg_level = SOL_SOCKET;
+    header->cmsg_type = SCM_RIGHTS;
+    header->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(header), &passed, sizeof(int));
+    do {
+        put = sendmsg(descriptor, &message, MSG_NOSIGNAL);
+    } while (put < 0 && errno == EINTR);
+    if (put < 0) {
+        return errno;
+    }
+    *count = (uint64_t)put;
+    return 0;
+}
+
+/* Reads bytes from a socket and takes the first descriptor that came with
+ * them; any other is closed. `passed` is -1 when none came. */
+int32_t linux_descriptor_read_with(int32_t descriptor, uint8_t *data,
+                                   uint64_t limit, int32_t *passed,
+                                   uint64_t *count) {
+    struct iovec part;
+    struct msghdr message;
+    union {
+        char bytes[CMSG_SPACE(sizeof(int) * 16)];
+        struct cmsghdr align;
+    } control;
+    struct cmsghdr *header;
+    ssize_t got;
+    *count = 0;
+    *passed = -1;
+    memset(&message, 0, sizeof(message));
+    part.iov_base = data;
+    part.iov_len = (size_t)limit;
+    message.msg_iov = &part;
+    message.msg_iovlen = 1;
+    message.msg_control = control.bytes;
+    message.msg_controllen = sizeof(control.bytes);
+    do {
+        got = recvmsg(descriptor, &message, MSG_CMSG_CLOEXEC);
+    } while (got < 0 && errno == EINTR);
+    if (got < 0) {
+        return errno;
+    }
+    for (header = CMSG_FIRSTHDR(&message); header != NULL;
+         header = CMSG_NXTHDR(&message, header)) {
+        size_t index;
+        size_t held;
+        if (header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_RIGHTS) {
+            continue;
+        }
+        held = (header->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+        for (index = 0; index < held; index++) {
+            int one;
+            memcpy(&one, CMSG_DATA(header) + index * sizeof(int), sizeof(int));
+            if (*passed < 0) {
+                *passed = one;
+            } else {
+                (void)close(one);
+            }
+        }
+    }
+    *count = (uint64_t)got;
     return 0;
 }
 

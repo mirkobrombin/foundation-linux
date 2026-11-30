@@ -103,6 +103,20 @@ extern c fn descriptorWriteNative(
     &count u64
 ) i32 as linux_descriptor_write
 
+extern c fn descriptorWriteWithNative(
+    descriptor i32,
+    data *const u8,
+    length u64,
+    passed i32,
+    &count u64
+) i32 as linux_descriptor_write_with
+extern c fn descriptorReadWithNative(
+    descriptor i32,
+    data *u8,
+    limit u64,
+    &passed i32,
+    &count u64
+) i32 as linux_descriptor_read_with
 extern c fn descriptorCloseNative(descriptor i32) void as linux_descriptor_close
 
 // A program to start and the surroundings it starts in.
@@ -509,6 +523,79 @@ fn WriteSome(descriptor i32, data bytes.Bytes) Result<u64, Error> {
         releaseNative(buffer)
         if code != 0 return .Err(errorFor(code))
         return .Ok(count)
+    }
+    .Err(.Invalid)
+}
+
+// Writes bytes to a Unix socket and hands a descriptor over with them:
+// the other side receives a descriptor of its own for the same open
+// file. Returns how many bytes the socket took; the descriptor went
+// with the first of them. The caller still owns `passed`.
+fn WriteWithDescriptor(
+    descriptor i32,
+    data bytes.Bytes,
+    passed i32
+) Result<u64, Error> {
+    const size = data.Len() else {
+        return .Err(.Invalid)
+    }
+    if size == 0 || size > MaxRange() return .Err(.Invalid)
+    var count u64 = 0
+    // SAFETY: `buffer` holds `size` bytes until it is released here.
+    unsafe {
+        const buffer = bufferNative(size)
+        const filled = data.CopyToRaw(buffer, size)
+        var code i32 = 22
+        match filled {
+            Ok: {
+                code = descriptorWriteWithNative(
+                    descriptor,
+                    buffer,
+                    size,
+                    passed,
+                    &count
+                )
+            }
+            Err(error): {}
+        }
+        releaseNative(buffer)
+        if code != 0 return .Err(errorFor(code))
+        return .Ok(count)
+    }
+    .Err(.Invalid)
+}
+
+// Reads up to limit bytes from a Unix socket and takes the descriptor
+// that came with them into `passed`, which is -1 when none came. The
+// caller closes it.
+fn ReadWithDescriptor(
+    descriptor i32,
+    limit u64,
+    &passed i32
+) Result<own bytes.Bytes, Error> {
+    passed = -1
+    if limit > MaxRange() return .Err(.Invalid)
+    var count u64 = 0
+    // SAFETY: `buffer` holds `limit` bytes until it is released here.
+    unsafe {
+        const buffer = bufferNative(limit)
+        const code = descriptorReadWithNative(
+            descriptor,
+            buffer,
+            limit,
+            &passed,
+            &count
+        )
+        if code != 0 {
+            releaseNative(buffer)
+            return .Err(errorFor(code))
+        }
+        const copied = bytes.CopyFromRaw(buffer, count)
+        releaseNative(buffer)
+        const value = copied else {
+            return .Err(.Other(5))
+        }
+        return .Ok(value)
     }
     .Err(.Invalid)
 }

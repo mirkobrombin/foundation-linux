@@ -297,3 +297,72 @@ test "a socket of ordered messages listens at a path" {
         panic("cannot remove the directory")
     }
 }
+
+test "a descriptor crosses a Unix socket with the bytes it rides on" {
+    const dir = fs.CreateTempDirectory(scratch(), "linux-") else {
+        panic("cannot create a directory")
+    }
+    const path = dir + "/pass.sock"
+    const listener = ListenLocal(path) else {
+        panic("cannot listen")
+    }
+    const client = ConnectLocal(path, 2000) else {
+        panic("cannot connect")
+    }
+    const waiting = NewPoller() else {
+        panic("cannot create a poller")
+    }
+    waiting.Watch(listener, 1) else {
+        panic("cannot watch the listener")
+    }
+    const ready = waiting.Wait(2000) else {
+        panic("nobody connected")
+    }
+    expect(!ready.TimedOut)
+    const accepted = Accept(listener) else {
+        panic("cannot accept")
+    }
+    const ends = Pipe() else {
+        panic("cannot create a pipe")
+    }
+    const word = bytes.FromText("take")
+    const sent = WriteWithDescriptor(client, word, ends.Reader) else {
+        panic("cannot send the descriptor")
+    }
+    expect(sent == 4)
+    waiting.Watch(accepted.Descriptor, 2) else {
+        panic("cannot watch the connection")
+    }
+    const arrived = waiting.Wait(2000) else {
+        panic("nothing arrived")
+    }
+    expect(!arrived.TimedOut)
+    var passed i32 = -1
+    const data = ReadWithDescriptor(accepted.Descriptor, 64, &passed) else {
+        panic("cannot receive")
+    }
+    const words = data.Text() else {
+        panic("no text")
+    }
+    expect(words == "take" && passed >= 0 && passed != ends.Reader)
+    const written = WriteSome(ends.Writer, bytes.FromText("through")) else {
+        panic("cannot write to the pipe")
+    }
+    expect(written == 7)
+    const read = ReadSome(passed, 64) else {
+        panic("cannot read the passed descriptor")
+    }
+    const through = read.Text() else {
+        panic("no text")
+    }
+    expect(through == "through")
+    CloseDescriptor(passed)
+    CloseDescriptor(ends.Reader)
+    CloseDescriptor(ends.Writer)
+    CloseDescriptor(accepted.Descriptor)
+    CloseDescriptor(client)
+    CloseDescriptor(listener)
+    fs.RemoveTree(dir, 64, 8) else {
+        panic("cannot remove the directory")
+    }
+}
