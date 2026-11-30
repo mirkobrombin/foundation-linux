@@ -64,3 +64,10 @@ test "the environment a tool starts in can be changed" {
         Err(error): {}
     }
 }
+
+test "a tool can be given an environment of its own" {
+    var tool = scripted("printf '%s|%s' \"$ONLY\" \"$LINUX_TOOL_TEST\"")
+    tool.Environment = "ONLY=mine\0PATH=/usr/bin:/bin\0"
+    const shown = finished(tool)
+    expect(shown.Output == "mine|" && shown.Succeeded())
+}

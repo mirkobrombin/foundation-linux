@@ -1,0 +1,121 @@
+package linux
+
+import std.bytes
+
+extern c fn ueventOpenNative(
+    listening u32,
+    &descriptor i32
+) i32 as linux_uevent_open
+extern c fn ueventNextNative(
+    descriptor i32,
+    &code i32
+) String as linux_uevent_next
+extern c fn ueventEncodeNative(
+    body String,
+    subsystem String,
+    kind String,
+    tags String,
+    buffer *u8,
+    limit u64,
+    &count u64
+) i32 as linux_uevent_encode
+extern c fn ueventBroadcastNative(
+    descriptor i32,
+    body String,
+    subsystem String,
+    kind String,
+    tags String
+) i32 as linux_uevent_broadcast
+extern c fn renameInterfaceNative(
+    from String,
+    to String
+) i32 as linux_rename_interface
+extern c fn monotonicMicrosecondsNative() u64 as linux_monotonic_microseconds
+
+// Opens the socket the kernel announces devices on and returns its
+// descriptor. It does not wait: watch it with a `Poller` and take the
+// events with `NextUevent`.
+fn ListenUevents() Result<i32, Error> {
+    var descriptor i32 = -1
+    const code = ueventOpenNative(1, &descriptor)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(descriptor)
+}
+
+// Opens a socket to announce devices to libudev clients with.
+fn UeventSender() Result<i32, Error> {
+    var descriptor i32 = -1
+    const code = ueventOpenNative(0, &descriptor)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(descriptor)
+}
+
+// Takes one event the kernel sent: `action@path`, then `NAME=value`
+// lines, a NUL byte after each. Messages that do not come from the
+// kernel are passed over. `NothingYet` tells the error of an empty
+// socket.
+fn NextUevent(descriptor i32) Result<String, Error> {
+    var code i32 = 0
+    const event = ueventNextNative(descriptor, &code)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(event)
+}
+
+// Announces a device to the programs that listen through libudev. The
+// body holds `NAME=value` lines and the tags are listed with a NUL byte
+// after each. Nobody listening is not an error.
+fn BroadcastUevent(
+    descriptor i32,
+    body String,
+    subsystem String,
+    kind String,
+    tags String
+) Result<void, Error> {
+    check(ueventBroadcastNative(descriptor, body, subsystem, kind, tags))
+}
+
+// Returns the message `BroadcastUevent` sends, for a program that wants
+// to look at it.
+fn EncodeUevent(
+    body String,
+    subsystem String,
+    kind String,
+    tags String
+) Result<own bytes.Bytes, Error> {
+    var count u64 = 0
+    // SAFETY: `buffer` holds 65536 bytes until it is released here.
+    unsafe {
+        const buffer = bufferNative(65536)
+        const code = ueventEncodeNative(
+            body,
+            subsystem,
+            kind,
+            tags,
+            buffer,
+            65536,
+            &count
+        )
+        if code != 0 {
+            releaseNative(buffer)
+            return .Err(errorFor(code))
+        }
+        const copied = bytes.CopyFromRaw(buffer, count)
+        releaseNative(buffer)
+        const value = copied else {
+            return .Err(.Other(5))
+        }
+        return .Ok(value)
+    }
+    .Err(.Invalid)
+}
+
+// Gives a network interface another name.
+fn RenameInterface(from String, to String) Result<void, Error> {
+    check(renameInterfaceNative(from, to))
+}
+
+// Returns the microseconds since the machine started, as the clock that
+// never goes back counts them.
+fn MonotonicMicroseconds() u64 {
+    monotonicMicrosecondsNative()
+}

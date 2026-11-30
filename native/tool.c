@@ -127,13 +127,16 @@ static void tool_nonblocking(int descriptor) {
  * killed. Returns standard output followed by standard error as one text,
  * with the length of the first in output_length. */
 fdn_string linux_run_tool(const fdn_string *path, const fdn_string *arguments,
+                          const fdn_string *environment,
                           const fdn_string *input, uint64_t limit,
                           uint64_t timeout, uint32_t split,
                           uint64_t *output_length, int32_t *exit_status,
                           uint32_t *timed_out, int32_t *status) {
     char program[TOOL_TEXT];
     char *vector[256];
+    char *variables[1024];
     char *copy;
+    char *held;
     unsigned char *printed;
     unsigned char *complained;
     fdn_string result;
@@ -187,6 +190,16 @@ fdn_string linux_run_tool(const fdn_string *path, const fdn_string *arguments,
         offset += strlen(copy + offset) + 1;
     }
     vector[entries] = NULL;
+    held = fdn_alloc(environment->length + 1);
+    memcpy(held, environment->data, environment->length);
+    held[environment->length] = '\0';
+    offset = 0;
+    entries = 0;
+    while (offset < environment->length && entries < 1023) {
+        variables[entries++] = held + offset;
+        offset += strlen(held + offset) + 1;
+    }
+    variables[entries] = NULL;
     child = fork();
     if (child == 0) {
         int code;
@@ -194,13 +207,18 @@ fdn_string linux_run_tool(const fdn_string *path, const fdn_string *arguments,
             dup2(split != 0 ? err[1] : out[1], 2) < 0) {
             _exit(127);
         }
-        (void)execvp(program, vector);
+        if (environment->length > 0) {
+            (void)execvpe(program, vector, variables);
+        } else {
+            (void)execvp(program, vector);
+        }
         code = errno;
         (void)!write(report[1], &code, sizeof(code));
         _exit(127);
     }
     failure = child < 0 ? errno : 0;
     fdn_dealloc(copy);
+    fdn_dealloc(held);
     tool_close(&feed[0]);
     tool_close(&out[1]);
     tool_close(&err[1]);

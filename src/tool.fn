@@ -5,6 +5,7 @@ import std.text
 extern c fn runToolNative(
     path String,
     arguments String,
+    environment String,
     input String,
     limit u64,
     allowed u64,
@@ -27,6 +28,9 @@ struct Tool {
     // Holds the whole argument vector, program name first, with a NUL
     // byte after every entry.
     Arguments String
+    // Holds the environment the tool starts in, as `NAME=value` entries
+    // with a NUL byte after each; empty gives it the one of this program.
+    Environment String
     // Holds what the tool reads from its standard input.
     Input String
     // Limits the bytes kept of each of what it prints; the rest is read
@@ -45,6 +49,7 @@ fn NewTool(program String, arguments String) Tool {
     Tool {
         Program = text.Copy(program)
         Arguments = text.Copy(arguments)
+        Environment = ""
         Input = ""
         Limit = 1048576
         Timeout = 0
@@ -86,6 +91,7 @@ fn RunTool(tool Tool) Result<ToolEnd, Error> {
     const printed = runToolNative(
         tool.Program,
         tool.Arguments,
+        tool.Environment,
         tool.Input,
         tool.Limit,
         tool.Timeout,

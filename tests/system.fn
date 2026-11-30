@@ -432,3 +432,60 @@ test "only a directory that holds nothing is removed" {
         Err(error): {}
     }
 }
+
+fn hex(data bytes.Bytes) String {
+    const digits = "0123456789abcdef"
+    var out = ""
+    const size = data.Len() else {
+        return ""
+    }
+    var index u64 = 0
+    while index < size {
+        const value = data.At(index) else {
+            return out
+        }
+        const high = text.Slice(digits, value >> 4, (value >> 4) + 1) else {
+            return out
+        }
+        const low = text.Slice(digits, value & 15, (value & 15) + 1) else {
+            return out
+        }
+        out += high + low
+        index += 1
+    }
+    out
+}
+
+fn encoded(body String, subsystem String, kind String, tags String) String {
+    const message = EncodeUevent(body, subsystem, kind, tags) else {
+        panic("cannot encode")
+    }
+    hex(message)
+}
+
+test "a device is announced in the form libudev clients read" {
+    const body = "ACTION=add\0DEVPATH=/devices/x\0ID_FS=ext4 è\0" +
+        "SUBSYSTEM=block\0"
+    const first = encoded(body, "block", "disk", "systemd\0seat\0")
+    const wanted = "6c69627564657600feedcafe28000000280000003c000000f0031db7" +
+        "7bcbc5ee0208040010c00001414354494f4e3d616464004445565041" +
+        "54483d2f646576696365732f780049445f46533d6578743420c3a800" +
+        "53554253595354454d3d626c6f636b00"
+    expect(first == wanted)
+    const removed = "ACTION=remove\0DEVPATH=/devices/y\0"
+    const second = encoded(removed, "", "", "")
+    const bare = "6c69627564657600feedcafe28000000280000002100000000000000" +
+        "000000000000000000000000414354494f4e3d72656d6f7665004445" +
+        "56504154483d2f646576696365732f7900"
+    expect(second == bare)
+    const third = encoded("A=1\0", "net", "", "x\0")
+    const tagged = "6c69627564657600feedcafe280000002800000004000000a74d3cc8" +
+        "000000000008001000802000413d3100"
+    expect(third == tagged)
+    expect(MonotonicMicroseconds() > 0)
+    const sender = UeventSender()
+    match sender {
+        Ok(descriptor): CloseDescriptor(descriptor)
+        Err(error): {}
+    }
+}
