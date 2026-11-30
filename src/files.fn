@@ -41,6 +41,29 @@ extern c fn watchAddNative(
     &watch i32
 ) i32 as linux_watch_add
 
+extern c fn makeDirectoryNative(
+    path String,
+    mode u32
+) i32 as linux_make_directory
+extern c fn renameNative(from String, to String) i32 as linux_rename
+extern c fn removeNative(path String) i32 as linux_remove
+extern c fn openInspectNative(
+    path String,
+    &descriptor i32
+) i32 as linux_open_inspect
+extern c fn createNewNative(
+    path String,
+    mode u32,
+    &descriptor i32
+) i32 as linux_create_new
+extern c fn descriptorStatusNative(
+    descriptor i32,
+    &mode u32,
+    &size u64,
+    &user u32,
+    &group u32
+) i32 as linux_descriptor_status
+
 extern c fn idlePriorityNative() void as linux_idle_priority
 extern c fn spaceNative(path String, &total u64, &free u64) i32 as linux_space
 
@@ -256,4 +279,67 @@ fn SpaceOf(path String) Result<Space, Error> {
     const code = spaceNative(path, &total, &free)
     if code != 0 return .Err(errorFor(code))
     .Ok(Space { Total = total Free = free })
+}
+
+// Creates one directory with the given permission bits, less the ones the
+// process mask takes away.
+fn MakeDirectory(path String, mode u32) Result<void, Error> {
+    check(makeDirectoryNative(path, mode))
+}
+
+// Gives a file or directory a new path, replacing a file already there.
+fn Rename(from String, to String) Result<void, Error> {
+    check(renameNative(from, to))
+}
+
+// Removes a file or an empty directory, as Go's os.Remove does.
+fn RemovePath(path String) Result<void, Error> {
+    check(removeNative(path))
+}
+
+// Opens a file to read it without following a final symbolic link,
+// without waiting on a device or a pipe and without taking a terminal, so
+// that a path someone else chose can be looked at safely before reading.
+fn OpenToInspect(path String) Result<i32, Error> {
+    var descriptor i32 = -1
+    const code = openInspectNative(path, &descriptor)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(descriptor)
+}
+
+// Creates a file that must not exist yet, open to read and write, with the
+// given permission bits less the process mask.
+fn CreateNew(path String, mode u32) Result<i32, Error> {
+    var descriptor i32 = -1
+    const code = createNewNative(path, mode, &descriptor)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(descriptor)
+}
+
+// What the kernel reports about the file behind a descriptor.
+struct DescriptorFacts {
+    // Holds the type and permission bits.
+    Mode u32
+    // Counts the bytes of a regular file.
+    Size u64
+    // Holds the id of the owning user.
+    User u32
+    // Holds the id of the owning group.
+    Group u32
+
+    // Reports whether this is a regular file.
+    fn IsRegular(self) bool {
+        (self.Mode & 61440) == 32768
+    }
+}
+
+// Reports on the file behind a descriptor.
+fn DescriptorStatus(descriptor i32) Result<DescriptorFacts, Error> {
+    var mode u32 = 0
+    var size u64 = 0
+    var user u32 = 0
+    var group u32 = 0
+    const code = descriptorStatusNative(descriptor, &mode, &size, &user, &group)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(DescriptorFacts { Mode = mode Size = size User = user Group = group })
 }

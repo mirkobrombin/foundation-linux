@@ -222,3 +222,71 @@ test "signals and ends of programs read as Go words them" {
     expect(Ended { Process = 4 Code = 1 Signal = 0 }.Text() == "exit status 1")
     expect(Ended { Process = 4 Code = 0 Signal = 9 }.Text() == "signal: killed")
 }
+
+test "files are made, inspected, renamed and removed" {
+    const dir = fs.CreateTempDirectory(scratch(), "linux-") else {
+        panic("no scratch directory")
+    }
+    MakeDirectory(dir + "/d", 448) else {
+        panic("cannot make the directory")
+    }
+    const made = Status(dir + "/d") else {
+        panic("no directory")
+    }
+    expect(made.IsDirectory() && (made.Mode & 511) == 448)
+    const again = MakeDirectory(dir + "/d", 448)
+    expect(match again {
+        Err(error): ErrorNumber(error) == 17
+        Ok: false
+    })
+    const created = CreateNew(dir + "/d/f", 384) else {
+        panic("cannot create")
+    }
+    const facts = DescriptorStatus(created) else {
+        panic("no status")
+    }
+    expect(facts.IsRegular() && facts.Size == 0 && (facts.Mode & 511) == 384)
+    CloseDescriptor(created)
+    const twice = CreateNew(dir + "/d/f", 384)
+    expect(match twice {
+        Err(error): ErrorNumber(error) == 17
+        Ok(found): false
+    })
+    Rename(dir + "/d/f", dir + "/d/g") else {
+        panic("cannot rename")
+    }
+    const inspected = OpenToInspect(dir + "/d/g") else {
+        panic("cannot inspect")
+    }
+    CloseDescriptor(inspected)
+    SymbolicLink(dir + "/d/g", dir + "/d/link") else {
+        panic("cannot link")
+    }
+    const followed = OpenToInspect(dir + "/d/link")
+    expect(match followed {
+        Err(error): ErrorNumber(error) == 40
+        Ok(found): false
+    })
+    RemovePath(dir + "/d/link") else {
+        panic("cannot remove the link")
+    }
+    const busy = RemovePath(dir + "/d")
+    expect(match busy {
+        Err(error): ErrorNumber(error) == 39
+        Ok: false
+    })
+    RemovePath(dir + "/d/g") else {
+        panic("cannot remove the file")
+    }
+    RemovePath(dir + "/d") else {
+        panic("cannot remove the directory")
+    }
+    const gone = RemovePath(dir + "/d")
+    expect(match gone {
+        Err(error): ErrorNumber(error) == 2
+        Ok: false
+    })
+    RemovePath(dir) else {
+        panic("cannot remove the scratch directory")
+    }
+}
