@@ -1,0 +1,125 @@
+package linux
+
+import std.text
+
+extern c fn runToolNative(
+    path String,
+    arguments String,
+    input String,
+    limit u64,
+    allowed u64,
+    split u32,
+    &outputLength u64,
+    &exitStatus i32,
+    &timedOut u32,
+    &status i32
+) String as linux_run_tool
+extern c fn findProgramNative(name String) String as linux_find_program
+extern c fn setEnvironmentNative(
+    name String,
+    value String
+) i32 as linux_set_environment
+
+// A tool to run and wait for.
+struct Tool {
+    // Names the program: a path, or a bare name looked up in PATH.
+    Program String
+    // Holds the whole argument vector, program name first, with a NUL
+    // byte after every entry.
+    Arguments String
+    // Holds what the tool reads from its standard input.
+    Input String
+    // Limits the bytes kept of each of what it prints; the rest is read
+    // and dropped.
+    Limit u64
+    // Limits how long it may run, in milliseconds; 0 sets no limit. A
+    // tool that runs longer is killed.
+    Timeout u64
+    // Keeps standard error apart from standard output.
+    Split bool
+}
+
+// Describes a tool that reads nothing, may print a megabyte and may run
+// for as long as it takes.
+fn NewTool(program String, arguments String) Tool {
+    Tool {
+        Program = text.Copy(program)
+        Arguments = text.Copy(arguments)
+        Input = ""
+        Limit = 1048576
+        Timeout = 0
+        Split = false
+    }
+}
+
+// What a tool left when it ended.
+struct ToolEnd {
+    // Holds the exit status, or 128 plus the signal that ended the tool.
+    ExitCode i32
+    // Holds what it printed: standard output, followed by standard error
+    // unless that was kept apart. Bytes that are not text read `?`.
+    Output String
+    // Holds standard error when it was kept apart.
+    Errors String
+    // Tells that the tool ran out of time and was killed.
+    TimedOut bool
+
+    // Reports whether the tool ended in time with status zero.
+    fn Succeeded(self) bool {
+        self.ExitCode == 0 && !self.TimedOut
+    }
+}
+
+// Runs a tool, writes its input, keeps what it prints and waits for it
+// to end. A tool that cannot be started is an error, not an exit status.
+//
+// It stops this thread until the tool ends or runs out of time.
+fn RunTool(tool Tool) Result<ToolEnd, Error> {
+    var outputLength u64 = 0
+    var exitStatus i32 = 0
+    var timedOut u32 = 0
+    var status i32 = 0
+    var split u32 = 0
+    if tool.Split {
+        split = 1
+    }
+    const printed = runToolNative(
+        tool.Program,
+        tool.Arguments,
+        tool.Input,
+        tool.Limit,
+        tool.Timeout,
+        split,
+        &outputLength,
+        &exitStatus,
+        &timedOut,
+        &status
+    )
+    if status != 0 return .Err(errorFor(status))
+    const size = text.ByteLen(printed)
+    const output = text.Slice(printed, 0, outputLength) else {
+        return .Err(.Invalid)
+    }
+    const errors = text.Slice(printed, outputLength, size) else {
+        return .Err(.Invalid)
+    }
+    .Ok(ToolEnd {
+        ExitCode = exitStatus
+        Output = output
+        Errors = errors
+        TimedOut = timedOut != 0
+    })
+}
+
+// Returns the file a program name stands for: the first one in PATH that
+// can be run, or the name itself when it holds a slash. Nothing when
+// there is none.
+fn FindProgram(name String) String {
+    findProgramNative(name)
+}
+
+// Gives a variable of the environment a value, for this program and the
+// ones it starts.
+fn SetEnvironment(name String, value String) Result<void, Error> {
+    check(setEnvironmentNative(name, value))
+}

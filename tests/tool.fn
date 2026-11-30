@@ -1,0 +1,66 @@
+package linux
+
+import std.text
+
+fn scripted(script String) Tool {
+    NewTool("sh", "sh\0-c\0" + script + "\0")
+}
+
+fn finished(tool Tool) ToolEnd {
+    const ended = RunTool(tool) else {
+        panic("the tool did not start")
+    }
+    ended
+}
+
+test "a tool is found, fed and what it prints is kept" {
+    expect(FindProgram("sh") != "" && FindProgram("no-such-program-x") == "")
+    expect(FindProgram("/bin/sh") == "/bin/sh" && FindProgram("/bin") == "")
+    var tool = scripted("cat; echo oops >&2; exit 3")
+    tool.Input = "fed text\n"
+    const joined = finished(tool)
+    expect(joined.ExitCode == 3 && !joined.TimedOut && !joined.Succeeded())
+    expect(joined.Output == "fed text\noops\n" && joined.Errors == "")
+    tool.Split = true
+    const apart = finished(tool)
+    expect(apart.Output == "fed text\n" && apart.Errors == "oops\n")
+    const quiet = finished(scripted("true"))
+    expect(quiet.Succeeded() && quiet.Output == "" && quiet.Errors == "")
+}
+
+test "a tool that takes too long, prints too much or is missing" {
+    var slow = scripted("echo start; sleep 30")
+    slow.Timeout = 300
+    const killed = finished(slow)
+    expect(killed.TimedOut && killed.ExitCode == 137)
+    expect(killed.Output == "start\n")
+    const noise = "head -c 100000 /dev/zero | tr '\\\\000' x"
+    var loud = scripted(noise + "; echo end >&2")
+    loud.Limit = 1000
+    loud.Split = true
+    const capped = finished(loud)
+    expect(text.ByteLen(capped.Output) == 1000 && capped.Errors == "end\n")
+    const missing = RunTool(NewTool("no-such-program-x", "x\0"))
+    match missing {
+        Ok(ended): panic("a missing tool ran")
+        Err(error): expect(Describe(error) == "no such file or directory")
+    }
+    const ended = finished(scripted("kill -TERM $$"))
+    expect(ended.ExitCode == 143)
+    var ignored = scripted("exit 0")
+    ignored.Input = "nobody reads this"
+    expect(finished(ignored).Succeeded())
+}
+
+test "the environment a tool starts in can be changed" {
+    SetEnvironment("LINUX_TOOL_TEST", "set here") else {
+        panic("cannot set")
+    }
+    const shown = finished(scripted("printf %s \"$LINUX_TOOL_TEST\""))
+    expect(shown.Output == "set here")
+    const refused = SetEnvironment("A=B", "x")
+    match refused {
+        Ok: panic("a bad name was taken")
+        Err(error): {}
+    }
+}
