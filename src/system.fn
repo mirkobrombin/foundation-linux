@@ -80,6 +80,14 @@ extern c fn changeOwnerNative(
 
 extern c fn peerUserNative(handle u64, &user u32) i32 as linux_peer_user
 
+extern c fn changeLinkOwnerNative(
+    path String,
+    user i64,
+    group i64
+) i32 as linux_change_link_owner
+
+extern c fn ownerNative(path String, &user u32, &group u32) i32 as linux_owner
+
 extern c fn loadModuleNative(
     path String,
     parameters String
@@ -335,6 +343,30 @@ fn FreeSpace(path String) Result<u64, Error> {
 // as it is.
 fn ChangeOwner(path String, user i64, group i64) Result<void, Error> {
     check(changeOwnerNative(path, user, group))
+}
+
+// Changes the owner and the group of a path itself: for a symbolic link,
+// the link and not what it points at. A value of -1 leaves that one as it
+// is.
+fn ChangeLinkOwner(path String, user i64, group i64) Result<void, Error> {
+    check(changeLinkOwnerNative(path, user, group))
+}
+
+// Who owns a file.
+struct Ownership {
+    // Holds the id of the owning user.
+    User u32
+    // Holds the id of the owning group.
+    Group u32
+}
+
+// Returns the owner and the group of the file a path leads to.
+fn Owner(path String) Result<Ownership, Error> {
+    var user u32 = 0
+    var group u32 = 0
+    const code = ownerNative(path, &user, &group)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(Ownership { User = user Group = group })
 }
 
 // Returns the user at the other end of a connected Unix socket, given the

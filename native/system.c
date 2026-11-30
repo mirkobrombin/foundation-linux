@@ -668,6 +668,31 @@ int32_t linux_change_owner(const fdn_string *path, int64_t user, int64_t group) 
     return linux_result(chown(name, (uid_t)user, (gid_t)group));
 }
 
+/* Changes the owner and group of a path itself, never of what a symbolic
+ * link points at; -1 leaves one of them alone. */
+int32_t linux_change_link_owner(const fdn_string *path, int64_t user, int64_t group) {
+    char name[LINUX_TEXT];
+    if (linux_text(path, name, sizeof(name)) != 0) {
+        return ENAMETOOLONG;
+    }
+    return linux_result(lchown(name, (uid_t)user, (gid_t)group));
+}
+
+/* Reports the owner and group of the file a path leads to. */
+int32_t linux_owner(const fdn_string *path, uint32_t *user, uint32_t *group) {
+    char name[LINUX_TEXT];
+    struct stat info;
+    if (linux_text(path, name, sizeof(name)) != 0) {
+        return ENAMETOOLONG;
+    }
+    if (stat(name, &info) != 0) {
+        return errno;
+    }
+    *user = (uint32_t)info.st_uid;
+    *group = (uint32_t)info.st_gid;
+    return 0;
+}
+
 /* Reports the user at the other end of a connected Unix socket. The handle
  * is the runtime's connection, whose first member is the socket. */
 int32_t linux_peer_user(uint64_t handle, uint32_t *user) {

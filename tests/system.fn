@@ -204,6 +204,18 @@ test "a file system reports room and a file keeps its owner when asked" {
     ChangeOwner(dir, -1, -1) else {
         panic("cannot keep the owner")
     }
+    const owner = Owner(dir) else {
+        panic("cannot read the owner")
+    }
+    expect(owner.User == User())
+    SymbolicLink("/nowhere", dir + "/dangling") else {
+        panic("cannot link")
+    }
+    const user = i64.From(owner.User)
+    const group = i64.From(owner.Group)
+    ChangeLinkOwner(dir + "/dangling", user, group) else {
+        panic("cannot own the link itself")
+    }
     fs.RemoveTree(dir, 16, 16) else {
         panic("cannot remove the directory")
     }
