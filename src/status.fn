@@ -122,6 +122,23 @@ fn ResolvePath(path String) Result<String, Error> {
     .Ok(resolved)
 }
 
+extern c fn subdirectoriesNative(
+    path String,
+    &code i32
+) String as linux_subdirectories
+
+// Returns the names of the directories inside a directory, a NUL byte
+// after each, in the order the kernel lists them. It asks the kernel for
+// the kind of each entry along with its name, so a large directory costs
+// one pass. Symbolic links are not followed, and a name that is not UTF-8
+// is left out.
+fn Subdirectories(path String) Result<String, Error> {
+    var code i32 = 0
+    const names = subdirectoriesNative(path, &code)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(names)
+}
+
 extern c fn fileNumberNative(path String, &number u64) i32 as linux_file_number
 
 // Reports whether two paths name the same file: one file system and one

@@ -489,3 +489,44 @@ test "a device is announced in the form libudev clients read" {
         Err(error): {}
     }
 }
+
+test "the directories inside a directory are listed in one pass" {
+    const dir = fs.CreateTempDirectory(scratch(), "linux-") else {
+        fail("no scratch directory")
+    }
+    const first = fs.CreateTempDirectory(dir, "one-") else {
+        fail("no directory inside")
+    }
+    const second = fs.CreateTempDirectory(dir, "two-") else {
+        fail("no second directory inside")
+    }
+    const file = OpenToReplace(dir + "/file") else {
+        fail("no file inside")
+    }
+    CloseDescriptor(file)
+    const names = Subdirectories(dir) else {
+        fail("the directory cannot be listed")
+    }
+    const skip = text.ByteLen(dir) + 1
+    const one = text.Slice(first, skip, text.ByteLen(first)) else {
+        fail("no name")
+    }
+    const two = text.Slice(second, skip, text.ByteLen(second)) else {
+        fail("no name")
+    }
+    const forward = names == one + "\0" + two + "\0"
+    const either = forward || names == two + "\0" + one + "\0"
+    expect(either)
+    const empty = Subdirectories(first) else {
+        fail("an empty directory cannot be listed")
+    }
+    expect(empty == "")
+    const missing = Subdirectories(dir + "/nothing")
+    match missing {
+        Ok(found): fail("a missing directory was listed")
+        Err(error): {}
+    }
+    fs.RemoveTree(dir, 64, 8) else {
+        fail("the scratch directory stays")
+    }
+}

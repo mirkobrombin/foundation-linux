@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -288,6 +289,91 @@ fdn_string linux_resolve_path(const fdn_string *path, int32_t *code) {
         return fdn_string_static("", 0);
     }
     return linux_owned_text(resolved, strlen(resolved));
+}
+
+static int linux_valid_utf8(const unsigned char *text, size_t length) {
+    size_t index = 0;
+    while (index < length) {
+        unsigned char lead = text[index];
+        size_t more = lead < 0x80 ? 0 : (lead >> 5) == 6 ? 1 : (lead >> 4) == 14 ? 2
+                                    : (lead >> 3) == 30 ? 3 : 4;
+        if (more == 4 || index + more >= length + (more == 0)) {
+            return 0;
+        }
+        for (size_t step = 1; step <= more; step++) {
+            if ((text[index + step] >> 6) != 2) {
+                return 0;
+            }
+        }
+        index += more + 1;
+    }
+    return 1;
+}
+
+/* Returns the names of the directories inside a directory, a NUL byte
+   after each, in the order the kernel lists them. Symbolic links are not
+   followed, and a name that is not UTF-8 is left out. */
+fdn_string linux_subdirectories(const fdn_string *path, int32_t *code) {
+    char name[LINUX_TEXT];
+    *code = 0;
+    if (linux_text(path, name, sizeof(name)) != 0) {
+        *code = ENAMETOOLONG;
+        return fdn_string_static("", 0);
+    }
+    DIR *directory = opendir(name);
+    if (directory == NULL) {
+        *code = errno;
+        return fdn_string_static("", 0);
+    }
+    size_t capacity = 1024;
+    size_t length = 0;
+    char *names = malloc(capacity);
+    if (names == NULL) {
+        closedir(directory);
+        *code = ENOMEM;
+        return fdn_string_static("", 0);
+    }
+    struct dirent *entry;
+    while ((entry = readdir(directory)) != NULL) {
+        const char *child = entry->d_name;
+        if (strcmp(child, ".") == 0 || strcmp(child, "..") == 0) {
+            continue;
+        }
+        int is_directory = entry->d_type == DT_DIR;
+        if (entry->d_type == DT_UNKNOWN) {
+            struct stat status;
+            is_directory = fstatat(dirfd(directory), child, &status, AT_SYMLINK_NOFOLLOW) == 0 &&
+                           S_ISDIR(status.st_mode);
+        }
+        size_t size = strlen(child);
+        if (!is_directory || !linux_valid_utf8((const unsigned char *)child, size)) {
+            continue;
+        }
+        if (length + size + 2 > capacity) {
+            capacity = (length + size + 2) * 2;
+            char *grown = realloc(names, capacity);
+            if (grown == NULL) {
+                free(names);
+                closedir(directory);
+                *code = ENOMEM;
+                return fdn_string_static("", 0);
+            }
+            names = grown;
+        }
+        memcpy(names + length, child, size);
+        names[length + size] = '\0';
+        length += size + 1;
+    }
+    closedir(directory);
+    fdn_string value;
+    char *copy = fdn_alloc(length + 1);
+    memcpy(copy, names, length);
+    copy[length] = '\0';
+    free(names);
+    value.data = copy;
+    value.length = length;
+    value.owned = 1;
+    return value;
 }
 
 fdn_string linux_kernel_release(void) {
