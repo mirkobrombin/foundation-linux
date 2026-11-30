@@ -532,6 +532,23 @@ int32_t linux_process_signal(int32_t process, int32_t number) {
     return kill((pid_t)process, number) == 0 ? 0 : errno;
 }
 
+/* Ends a process at once and hands its memory back without waiting for
+ * it to be collected. */
+int32_t linux_process_end(int32_t process) {
+    const int descriptor = (int)syscall(SYS_pidfd_open, (pid_t)process, 0);
+    int code = 0;
+    if (descriptor < 0) {
+        return kill((pid_t)process, SIGKILL) == 0 ? 0 : errno;
+    }
+    if (syscall(SYS_pidfd_send_signal, descriptor, SIGKILL, NULL, 0) != 0) {
+        code = errno;
+    } else {
+        (void)syscall(SYS_process_mrelease, descriptor, 0);
+    }
+    close(descriptor);
+    return code;
+}
+
 int32_t linux_process_group(int32_t process, int32_t *group) {
     const pid_t found = getpgid((pid_t)process);
     if (found < 0) {
@@ -558,6 +575,17 @@ int32_t linux_poller_watch(int32_t poller, int32_t descriptor, uint64_t token) {
     return epoll_ctl(poller, EPOLL_CTL_ADD, descriptor, &event) == 0 ? 0 : errno;
 }
 
+/* Watches a descriptor for an exceptional condition, as a pressure
+ * trigger of the kernel raises. */
+int32_t linux_poller_watch_urgent(int32_t poller, int32_t descriptor,
+                                  uint64_t token) {
+    struct epoll_event event;
+    memset(&event, 0, sizeof(event));
+    event.events = EPOLLPRI;
+    event.data.u64 = token;
+    return epoll_ctl(poller, EPOLL_CTL_ADD, descriptor, &event) == 0 ? 0 : errno;
+}
+
 int32_t linux_poller_forget(int32_t poller, int32_t descriptor) {
     return epoll_ctl(poller, EPOLL_CTL_DEL, descriptor, NULL) == 0 ? 0 : errno;
 }
@@ -580,7 +608,7 @@ int32_t linux_poller_wait(int32_t poller, int64_t milliseconds,
     }
     if (count == 1) {
         *token = event.data.u64;
-        *ready = (event.events & EPOLLIN) != 0 ? 1 : 2;
+        *ready = (event.events & (EPOLLIN | EPOLLPRI)) != 0 ? 1 : 2;
     }
     return 0;
 }
@@ -644,7 +672,8 @@ int32_t linux_descriptor_pipe(int32_t *reader, int32_t *writer) {
 }
 
 /* Opens a path as a descriptor. `access` is 0 to read, 1 to append creating
- * the file, 2 to read and write, 3 for a directory. */
+ * the file, 2 to read and write, 3 for a directory, 4 to write what is
+ * already there, 5 to write a file emptied or created first. */
 int32_t linux_descriptor_open(const fdn_string *path, int32_t access,
                               int32_t *descriptor) {
     char name[PATH_MAX];
@@ -664,6 +693,10 @@ int32_t linux_descriptor_open(const fdn_string *path, int32_t access,
         flags |= O_RDWR;
     } else if (access == 3) {
         flags |= O_RDONLY | O_DIRECTORY;
+    } else if (access == 4) {
+        flags |= O_WRONLY;
+    } else if (access == 5) {
+        flags |= O_WRONLY | O_CREAT | O_TRUNC;
     } else {
         return EINVAL;
     }

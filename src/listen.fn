@@ -40,7 +40,31 @@ extern c fn listenReceiveNative(
 
 extern c fn adoptOrphansNative() i32 as linux_adopt_orphans
 
-extern c fn lockMemoryNative() i32 as linux_lock_memory
+extern c fn lockMemoryNative(onDemand u32) i32 as linux_lock_memory
+
+extern c fn keepCtrlAltDelNative() i32 as linux_keep_ctrl_alt_del
+
+extern c fn localTimeNative(
+    seconds i64,
+    &year i64,
+    &month i64,
+    &day i64,
+    &hour i64,
+    &minute i64,
+    &second i64,
+    &weekday i64,
+    &offset i64
+) i32 as linux_local_time
+
+extern c fn localStampNative(
+    year i64,
+    month i64,
+    day i64,
+    hour i64,
+    minute i64,
+    second i64,
+    &seconds i64
+) i32 as linux_local_stamp
 
 fn listening(code i32, descriptor i32) Result<i32, Error> {
     if code != 0 return .Err(errorFor(code))
@@ -166,5 +190,85 @@ fn AdoptOrphans() Result<void, Error> {
 
 // Keeps every page of this process in memory, now and later.
 fn LockMemory() Result<void, Error> {
-    check(lockMemoryNative())
+    check(lockMemoryNative(0))
+}
+
+// Keeps in memory every page of this process from the moment it is first
+// touched, without bringing in the pages it never uses.
+fn LockMemoryOnDemand() Result<void, Error> {
+    check(lockMemoryNative(1))
+}
+
+// Makes Ctrl+Alt+Del send a signal to the first process instead of
+// restarting the machine at once.
+fn KeepCtrlAltDel() Result<void, Error> {
+    check(keepCtrlAltDelNative())
+}
+
+// A moment as a clock and a calendar show it in the time zone of the
+// system.
+struct LocalTime {
+    Year i64
+    // Counts from 1 for January.
+    Month i64
+    Day i64
+    Hour i64
+    Minute i64
+    Second i64
+    // Counts from 0 for Sunday.
+    Weekday i64
+    // Holds how many seconds local time is ahead of UTC.
+    Offset i64
+}
+
+// Breaks a time, in seconds since 1970 UTC, down in the time zone of the
+// system.
+fn LocalTimeOf(seconds i64) Result<LocalTime, Error> {
+    var year i64 = 0
+    var month i64 = 0
+    var day i64 = 0
+    var hour i64 = 0
+    var minute i64 = 0
+    var second i64 = 0
+    var weekday i64 = 0
+    var offset i64 = 0
+    const code = localTimeNative(
+        seconds,
+        &year,
+        &month,
+        &day,
+        &hour,
+        &minute,
+        &second,
+        &weekday,
+        &offset
+    )
+    if code != 0 return .Err(errorFor(code))
+    .Ok(LocalTime {
+        Year = year
+        Month = month
+        Day = day
+        Hour = hour
+        Minute = minute
+        Second = second
+        Weekday = weekday
+        Offset = offset
+    })
+}
+
+// Returns the time, in seconds since 1970 UTC, a local date and clock stand
+// for. A day past the end of its month, or a month past December, counts
+// on into the next.
+fn LocalStamp(
+    year i64,
+    month i64,
+    day i64,
+    hour i64,
+    minute i64,
+    second i64
+) Result<i64, Error> {
+    var seconds i64 = 0
+    const code = localStampNative(year, month, day, hour, minute, second, &seconds)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(seconds)
 }

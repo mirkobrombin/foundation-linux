@@ -37,7 +37,15 @@ extern c fn pollerWatchNative(
     token u64
 ) i32 as linux_poller_watch
 
+extern c fn pollerWatchUrgentNative(
+    poller i32,
+    descriptor i32,
+    token u64
+) i32 as linux_poller_watch_urgent
+
 extern c fn pollerForgetNative(poller i32, descriptor i32) i32 as linux_poller_forget
+
+extern c fn processEndNative(process i32) i32 as linux_process_end
 
 extern c fn pollerWaitNative(
     poller i32,
@@ -244,6 +252,12 @@ fn Signal(process i32, number i32) Result<void, Error> {
     check(processSignalNative(process, number))
 }
 
+// Ends a process at once and takes its memory back without waiting for it
+// to be collected.
+fn End(process i32) Result<void, Error> {
+    check(processEndNative(process))
+}
+
 // Reports whether a process id names a process.
 fn Alive(process i32) bool {
     process > 0 && processSignalNative(process, 0) == 0
@@ -275,6 +289,12 @@ struct Poller {
     // Starts watching a descriptor; `token` comes back when it is ready.
     fn Watch(self, descriptor i32, token u64) Result<void, Error> {
         check(pollerWatchNative(self.descriptor, descriptor, token))
+    }
+
+    // Starts watching a descriptor for an exceptional condition instead of
+    // data, as a memory pressure trigger raises.
+    fn WatchUrgent(self, descriptor i32, token u64) Result<void, Error> {
+        check(pollerWatchUrgentNative(self.descriptor, descriptor, token))
     }
 
     // Stops watching a descriptor. Do it before closing the descriptor.
@@ -379,6 +399,18 @@ fn OpenToUpdate(path String) Result<i32, Error> {
 // Opens a directory and returns its descriptor, as `Program.Cgroup` takes.
 fn OpenDirectory(path String) Result<i32, Error> {
     openDescriptor(path, 3)
+}
+
+// Opens a file or device that is already there to write to it, and returns
+// its descriptor.
+fn OpenToWrite(path String) Result<i32, Error> {
+    openDescriptor(path, 4)
+}
+
+// Opens a file to write it anew, emptied or created, and returns its
+// descriptor.
+fn OpenToReplace(path String) Result<i32, Error> {
+    openDescriptor(path, 5)
 }
 
 // Makes reads of a descriptor return at once when nothing is there.

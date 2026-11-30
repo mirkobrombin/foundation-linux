@@ -183,3 +183,91 @@ test "an internet listener accepts on a port and refuses a bad address" {
         panic("cannot adopt orphans")
     }
 }
+
+test "local time breaks a moment down and builds it back" {
+    const moment = LocalTimeOf(1700000000) else {
+        panic("cannot break the time down")
+    }
+    expect(moment.Year == 2023 && moment.Month == 11)
+    expect(moment.Weekday >= 0 && moment.Weekday <= 6)
+    const back = LocalStamp(
+        moment.Year,
+        moment.Month,
+        moment.Day,
+        moment.Hour,
+        moment.Minute,
+        moment.Second
+    ) else {
+        panic("cannot build the time back")
+    }
+    expect(back == 1700000000)
+    const rolled = LocalStamp(2023, 12, 32, 0, 0, 0) else {
+        panic("cannot roll a day over")
+    }
+    const january = LocalTimeOf(rolled) else {
+        panic("cannot break the time down")
+    }
+    expect(january.Year == 2024 && january.Month == 1 && january.Day == 1)
+}
+
+test "a process is ended at once and a file is written anew" {
+    const sleeper = Start(NewProgram("/bin/sleep", "sleep\030\0")) else {
+        panic("cannot start sleep")
+    }
+    End(sleeper) else {
+        panic("cannot end the process")
+    }
+    const ended = WaitFor(sleeper) else {
+        panic("cannot wait")
+    }
+    expect(ended.Signal == 9)
+    const dir = fs.CreateTempDirectory(scratch(), "linux-") else {
+        panic("cannot create a directory")
+    }
+    const path = dir + "/file"
+    fs.WriteTextAtomic(path, "old content", 64) else {
+        panic("cannot write the file")
+    }
+    const writing = OpenToWrite(path) else {
+        panic("cannot open to write")
+    }
+    discard WriteSome(writing, bytes.FromText("NEW"))
+    CloseDescriptor(writing)
+    const patched = fs.ReadTextSync(path, 64) else {
+        panic("cannot read back")
+    }
+    expect(patched == "NEW content")
+    const replacing = OpenToReplace(path) else {
+        panic("cannot open to replace")
+    }
+    discard WriteSome(replacing, bytes.FromText("x"))
+    CloseDescriptor(replacing)
+    const replaced = fs.ReadTextSync(path, 64) else {
+        panic("cannot read back")
+    }
+    expect(replaced == "x")
+    const missing = OpenToWrite(dir + "/absent")
+    match missing {
+        Ok(descriptor): panic("opened a missing file to write")
+        Err(error): {}
+    }
+    const opened = NewPoller() else {
+        panic("cannot create a poller")
+    }
+    const poller = opened
+    const ends = Pipe() else {
+        panic("cannot create a pipe")
+    }
+    poller.WatchUrgent(ends.Reader, 9) else {
+        panic("cannot watch for an exceptional condition")
+    }
+    const quiet = poller.Wait(20) else {
+        panic("cannot wait")
+    }
+    expect(quiet.TimedOut)
+    CloseDescriptor(ends.Reader)
+    CloseDescriptor(ends.Writer)
+    fs.RemoveTree(dir, 16, 16) else {
+        panic("cannot remove the directory")
+    }
+}

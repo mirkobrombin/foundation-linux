@@ -9,8 +9,10 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
+#include <sys/reboot.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "foundation/library.h"
@@ -256,7 +258,65 @@ int32_t linux_adopt_orphans(void) {
     return prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0 ? 0 : errno;
 }
 
-/* Keeps every page of this process, present and future, in memory. */
-int32_t linux_lock_memory(void) {
-    return mlockall(MCL_CURRENT | MCL_FUTURE) == 0 ? 0 : errno;
+/* Keeps every page of this process, present and future, in memory. With
+ * on_demand, a page is kept from the moment it is first touched. */
+int32_t linux_lock_memory(uint32_t on_demand) {
+    int flags = MCL_CURRENT | MCL_FUTURE;
+    if (on_demand != 0) {
+        flags |= MCL_ONFAULT;
+    }
+    return mlockall(flags) == 0 ? 0 : errno;
+}
+
+/* Makes Ctrl+Alt+Del send a signal to the first process instead of
+ * restarting the machine. */
+int32_t linux_keep_ctrl_alt_del(void) {
+    return reboot(RB_DISABLE_CAD) == 0 ? 0 : errno;
+}
+
+/* Breaks a time down in the time zone of the system; the day of the week
+ * counts from Sunday and the offset from UTC is in seconds. */
+int32_t linux_local_time(int64_t seconds, int64_t *year, int64_t *month,
+                         int64_t *day, int64_t *hour, int64_t *minute,
+                         int64_t *second, int64_t *weekday, int64_t *offset) {
+    struct tm broken;
+    const time_t stamp = (time_t)seconds;
+    tzset();
+    if (localtime_r(&stamp, &broken) == NULL) {
+        return errno != 0 ? errno : EINVAL;
+    }
+    *year = broken.tm_year + 1900;
+    *month = broken.tm_mon + 1;
+    *day = broken.tm_mday;
+    *hour = broken.tm_hour;
+    *minute = broken.tm_min;
+    *second = broken.tm_sec;
+    *weekday = broken.tm_wday;
+    *offset = broken.tm_gmtoff;
+    return 0;
+}
+
+/* Returns the time a local date and clock stand for; a day past the end
+ * of its month counts on into the next. */
+int32_t linux_local_stamp(int64_t year, int64_t month, int64_t day,
+                          int64_t hour, int64_t minute, int64_t second,
+                          int64_t *seconds) {
+    struct tm broken;
+    time_t stamp;
+    memset(&broken, 0, sizeof(broken));
+    broken.tm_year = (int)(year - 1900);
+    broken.tm_mon = (int)(month - 1);
+    broken.tm_mday = (int)day;
+    broken.tm_hour = (int)hour;
+    broken.tm_min = (int)minute;
+    broken.tm_sec = (int)second;
+    broken.tm_isdst = -1;
+    tzset();
+    errno = 0;
+    stamp = mktime(&broken);
+    if (stamp == (time_t)-1 && errno != 0) {
+        return errno;
+    }
+    *seconds = (int64_t)stamp;
+    return 0;
 }
