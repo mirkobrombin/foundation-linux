@@ -57,6 +57,9 @@ extern c fn copySomeNative(
     &count u64
 ) i32 as linux_copy_some
 extern c fn syncDescriptorNative(descriptor i32) i32 as linux_sync_descriptor
+extern c fn removeEmptyDirectoryNative(
+    path String
+) i32 as linux_remove_empty_directory
 extern c fn copyFileNative(
     from String,
     to String,
@@ -321,6 +324,12 @@ fn CopySome(from i32, to i32, limit u64) Result<u64, Error> {
     const code = copySomeNative(from, to, limit, &count)
     if code != 0 return .Err(errorFor(code))
     .Ok(count)
+}
+
+// Removes a directory that holds nothing. One that holds something, or
+// that a file system is mounted on, is left as it is and reported.
+fn RemoveEmptyDirectory(path String) Result<void, Error> {
+    check(removeEmptyDirectoryNative(path))
 }
 
 // Waits until what was written to an open file, and what describes the

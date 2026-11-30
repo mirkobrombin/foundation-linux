@@ -435,6 +435,15 @@ int32_t linux_copy_some(int32_t from, int32_t to, uint64_t limit,
     return 0;
 }
 
+/* Removes a directory that holds nothing. */
+int32_t linux_remove_empty_directory(const fdn_string *path) {
+    char name[LINUX_TEXT];
+    if (linux_text(path, name, sizeof(name)) != 0) {
+        return ENAMETOOLONG;
+    }
+    return rmdir(name) != 0 ? errno : 0;
+}
+
 int32_t linux_sync_descriptor(int32_t descriptor) {
     return fsync(descriptor) != 0 ? errno : 0;
 }

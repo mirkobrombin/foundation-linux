@@ -407,3 +407,28 @@ test "an open file is copied a piece at a time" {
         panic("cannot remove the directory")
     }
 }
+
+test "only a directory that holds nothing is removed" {
+    const dir = fs.CreateTempDirectory(scratch(), "linux-empty-") else {
+        panic("no scratch directory")
+    }
+    CopyFile("/proc/self/comm", dir + "/kept", 420) else {
+        panic("cannot copy")
+    }
+    const refused = RemoveEmptyDirectory(dir)
+    match refused {
+        Ok: panic("a directory with a file in it was removed")
+        Err(error): {}
+    }
+    fs.RemoveFile(dir + "/kept") else {
+        panic("cannot remove the file")
+    }
+    RemoveEmptyDirectory(dir) else {
+        panic("cannot remove the empty directory")
+    }
+    const gone = Status(dir)
+    match gone {
+        Ok(status): panic("the directory is still there")
+        Err(error): {}
+    }
+}
