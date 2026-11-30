@@ -50,6 +50,13 @@ extern c fn sameContentNative(
     second String,
     &same i32
 ) i32 as linux_same_content
+extern c fn copySomeNative(
+    from i32,
+    to i32,
+    limit u64,
+    &count u64
+) i32 as linux_copy_some
+extern c fn syncDescriptorNative(descriptor i32) i32 as linux_sync_descriptor
 extern c fn copyFileNative(
     from String,
     to String,
@@ -304,6 +311,22 @@ fn SameContent(first String, second String) Result<bool, Error> {
     const code = sameContentNative(first, second, &same)
     if code != 0 return .Err(errorFor(code))
     .Ok(same != 0)
+}
+
+// Copies up to limit bytes from one open file to the other and returns
+// how many went across; none means the first one ended. Calling it in a
+// loop copies a large file while telling how far it got.
+fn CopySome(from i32, to i32, limit u64) Result<u64, Error> {
+    var count u64 = 0
+    const code = copySomeNative(from, to, limit, &count)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(count)
+}
+
+// Waits until what was written to an open file, and what describes the
+// file, is on the device.
+fn SyncDescriptor(descriptor i32) Result<void, Error> {
+    check(syncDescriptorNative(descriptor))
 }
 
 // Copies the bytes of a file into another, which is created or emptied

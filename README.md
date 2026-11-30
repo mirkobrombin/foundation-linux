@@ -13,7 +13,7 @@ Linux has.
 | Processes | `Start`, `Reap`, `WaitFor`, `Signal`, `End`, `Alive`, `ProcessGroup`, `AdoptOrphans`, `Execute`, `RunAttached`, `RunFed`, `Process`, `User`, `Pause` |
 | Descriptors | `Poller`, `Pipe`, `OpenToRead`, `OpenToAppend`, `OpenToUpdate`, `OpenToWrite`, `OpenToReplace`, `OpenDirectory`, `ReadSome`, `WriteSome`, `DoNotWait`, `CloseDescriptor` |
 | Sockets | `ListenLocal`, `ListenInternet`, `BindLocal`, `BindInternet`, `Accept`, `ReceiveDatagram`, `WantSenders`, `LocalDatagram`, `PacketSocket`, `RouteSocket`, `Socket.Send`, `Socket.Receive`, `PeerUser` |
-| System | `Restart`, `PowerOff`, `LoadModule`, `LockMemory`, `LockMemoryOnDemand`, `KeepCtrlAltDel`, `LocalTimeOf`, `LocalStamp`, `KernelName`, `KernelRelease`, `KernelVersion`, `Machine`, `HostName`, `SetHostName`, `RunTool`, `FindProgram`, `SetEnvironment`, `SameContent`, `CopyFile`, `ZoneName`, `UTCTimeOf`, `UTCStamp`, `SetClock`, `ClockMicroseconds`, `ReloadZone`, `KernelLog`, `Sync` |
+| System | `Restart`, `PowerOff`, `LoadModule`, `LockMemory`, `LockMemoryOnDemand`, `KeepCtrlAltDel`, `LocalTimeOf`, `LocalStamp`, `KernelName`, `KernelRelease`, `KernelVersion`, `Machine`, `HostName`, `SetHostName`, `RunTool`, `FindProgram`, `SetEnvironment`, `SameContent`, `CopyFile`, `CopySome`, `SyncDescriptor`, `ZoneName`, `UTCTimeOf`, `UTCStamp`, `SetClock`, `ClockMicroseconds`, `ReloadZone`, `KernelLog`, `Sync` |
 
 Failures come back as `Error`, which names the common kernel errors and carries the number of any
 other. `Describe` turns one into a sentence.

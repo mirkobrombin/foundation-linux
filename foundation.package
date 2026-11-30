@@ -1,6 +1,6 @@
 format foundation.package/v1
 name linux
-version 0.1.12
+version 0.1.13
 language 1
 fcs strict
 source src
@@ -12,4 +12,4 @@ native_source native/process.c target linux
 native_source native/listen.c target linux
 native_source native/files.c target linux
 native_source native/tool.c target linux
-foreign c linux-native 0.1.12 path native abi c/v1
+foreign c linux-native 0.1.13 path native abi c/v1

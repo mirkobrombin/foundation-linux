@@ -400,6 +400,45 @@ int32_t linux_same_content(const fdn_string *first, const fdn_string *second,
     return status;
 }
 
+/* Copies up to limit bytes from one open file to another and tells how
+ * many went across; none means the first one ended. */
+int32_t linux_copy_some(int32_t from, int32_t to, uint64_t limit,
+                        uint64_t *count) {
+    char block[65536];
+    *count = 0;
+    while (*count < limit) {
+        const uint64_t left = limit - *count;
+        const size_t want = left < sizeof(block) ? (size_t)left : sizeof(block);
+        ssize_t got = read(from, block, want);
+        ssize_t done = 0;
+        if (got < 0 && errno == EINTR) {
+            continue;
+        }
+        if (got < 0) {
+            return errno;
+        }
+        if (got == 0) {
+            break;
+        }
+        while (done < got) {
+            const ssize_t put = write(to, block + done, (size_t)(got - done));
+            if (put < 0 && errno == EINTR) {
+                continue;
+            }
+            if (put < 0) {
+                return errno;
+            }
+            done += put;
+        }
+        *count += (uint64_t)got;
+    }
+    return 0;
+}
+
+int32_t linux_sync_descriptor(int32_t descriptor) {
+    return fsync(descriptor) != 0 ? errno : 0;
+}
+
 /* Copies the bytes of a file into a new file with the given mode. */
 int32_t linux_copy_file(const fdn_string *from, const fdn_string *to,
                         uint32_t mode) {

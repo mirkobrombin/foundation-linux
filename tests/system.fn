@@ -372,3 +372,38 @@ test "a file is copied byte for byte and compared" {
         panic("cannot remove the directory")
     }
 }
+
+test "an open file is copied a piece at a time" {
+    const dir = fs.CreateTempDirectory(scratch(), "linux-some-") else {
+        panic("no scratch directory")
+    }
+    const from = OpenToRead("/proc/self/exe") else {
+        panic("cannot open the source")
+    }
+    const to = OpenToReplace(dir + "/copy") else {
+        panic("cannot open the target")
+    }
+    var total u64 = 0
+    var pieces = 0
+    var more = true
+    while more {
+        const moved = CopySome(from, to, 100000) else {
+            panic("cannot copy")
+        }
+        total += moved
+        pieces += 1
+        more = moved > 0
+    }
+    SyncDescriptor(to) else {
+        panic("cannot sync")
+    }
+    CloseDescriptor(from)
+    CloseDescriptor(to)
+    const same = SameContent("/proc/self/exe", dir + "/copy") else {
+        panic("cannot compare")
+    }
+    expect(same && total > 100000 && pieces > 2)
+    fs.RemoveTree(dir, 64, 8) else {
+        panic("cannot remove the directory")
+    }
+}
