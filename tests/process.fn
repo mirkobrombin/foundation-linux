@@ -316,3 +316,16 @@ test "a poller is ready to another when what it watches is" {
     CloseDescriptor(ends.Reader)
     CloseDescriptor(ends.Writer)
 }
+
+test "a write nobody reads fails instead of ending the process" {
+    expect(IgnoreBrokenPipes())
+    const ends = Pipe() else {
+        panic("pipe")
+    }
+    CloseDescriptor(ends.Reader)
+    match WriteSome(ends.Writer, bytes.FromText("x")) {
+        Ok(count): panic("the write went through")
+        Err(error): expect(ErrorNumber(error) == 32)
+    }
+    CloseDescriptor(ends.Writer)
+}

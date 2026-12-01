@@ -37,3 +37,10 @@ int32_t linux_wait_termination(void) {
 int32_t linux_raise_termination(void) {
     return kill(getpid(), SIGTERM) == 0 ? 0 : errno;
 }
+
+int32_t linux_ignore_broken_pipes(void) {
+    struct sigaction ignore = {0};
+    ignore.sa_handler = SIG_IGN;
+    sigemptyset(&ignore.sa_mask);
+    return sigaction(SIGPIPE, &ignore, NULL) == 0 ? 0 : errno;
+}

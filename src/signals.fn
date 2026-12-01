@@ -7,6 +7,8 @@ extern c fn waitTerminationNative() i32 as linux_wait_termination
 
 extern c fn raiseTerminationNative() i32 as linux_raise_termination
 
+extern c fn ignoreBrokenPipesNative() i32 as linux_ignore_broken_pipes
+
 // Keeps SIGTERM and SIGINT from ending the process until a task waits for
 // them.
 //
@@ -27,4 +29,11 @@ task WaitTermination() i32 {
 // Asks this process to end, waking a pending `WaitTermination`.
 fn RequestTermination() bool {
     raiseTerminationNative() == 0
+}
+
+// Makes a write to a pipe or socket nobody reads any more fail with
+// errno 32, EPIPE, instead of ending the process with SIGPIPE. It holds for
+// the whole process.
+fn IgnoreBrokenPipes() bool {
+    ignoreBrokenPipesNative() == 0
 }
