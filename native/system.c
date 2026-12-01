@@ -783,6 +783,10 @@ uint32_t linux_user(void) {
     return (uint32_t)getuid();
 }
 
+uint32_t linux_effective_user(void) {
+    return (uint32_t)geteuid();
+}
+
 /* Reads up to length bytes at offset into fresh storage owned by the caller,
  * to be released with linux_release. Returns NULL and sets *status on error. */
 uint8_t *linux_read_range(const fdn_string *path, uint64_t offset,

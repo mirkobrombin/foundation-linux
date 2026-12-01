@@ -103,6 +103,7 @@ extern c fn invokedAsNative() String as linux_invoked_as
 extern c fn kernelLogNative(limit u64) String as linux_kernel_log
 
 extern c fn userNative() u32 as linux_user
+extern c fn effectiveUserNative() u32 as linux_effective_user
 
 extern c fn pauseNative(milliseconds u64) void as linux_pause
 
@@ -457,6 +458,12 @@ fn KernelLog(limit u64) String {
 // Returns the numeric id of the user running this process.
 fn User() u32 {
     userNative()
+}
+
+// Returns the numeric id of the user whose rights this process has, which
+// differs from `User` in a set-user-ID program.
+fn EffectiveUser() u32 {
+    effectiveUserNative()
 }
 
 // Stops this thread for the given number of milliseconds.
