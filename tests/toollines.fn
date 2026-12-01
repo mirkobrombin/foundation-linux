@@ -70,3 +70,17 @@ fn nextLine(&lines ToolLines) String {
         None: "<none>"
     }
 }
+
+test "the file system of a descriptor is the one of its path" {
+    const descriptor = OpenToRead("/proc/self/status") else error {
+        panic("open")
+    }
+    const device = DescriptorDevice(descriptor) else error {
+        panic("device")
+    }
+    const found = Status("/proc/self/status") else error {
+        panic("status")
+    }
+    CloseDescriptor(descriptor)
+    expect(device == found.Device)
+}

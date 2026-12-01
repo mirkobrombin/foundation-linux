@@ -70,6 +70,10 @@ extern c fn modifiedTimeNative(
 ) i32 as linux_modified_time
 
 extern c fn idlePriorityNative() void as linux_idle_priority
+extern c fn descriptorDeviceNative(
+    descriptor i32,
+    &device u64
+) i32 as linux_descriptor_device
 extern c fn spaceNative(path String, &total u64, &free u64) i32 as linux_space
 
 // Reads from a place in a file, at most limit bytes, without moving where
@@ -347,6 +351,15 @@ fn DescriptorStatus(descriptor i32) Result<DescriptorFacts, Error> {
     const code = descriptorStatusNative(descriptor, &mode, &size, &user, &group)
     if code != 0 return .Err(errorFor(code))
     .Ok(DescriptorFacts { Mode = mode Size = size User = user Group = group })
+}
+
+// Returns the device number of the file system that holds the file behind
+// a descriptor, as the kernel encodes it in st_dev.
+fn DescriptorDevice(descriptor i32) Result<u64, Error> {
+    var device u64 = 0
+    const code = descriptorDeviceNative(descriptor, &device)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(device)
 }
 
 // Returns when the file a path leads to was last changed, in nanoseconds

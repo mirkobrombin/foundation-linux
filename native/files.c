@@ -215,6 +215,15 @@ int32_t linux_descriptor_status(int32_t descriptor, uint32_t *mode,
     return 0;
 }
 
+int32_t linux_descriptor_device(int32_t descriptor, uint64_t *device) {
+    struct stat info;
+    if (fstat(descriptor, &info) != 0) {
+        return errno;
+    }
+    *device = (uint64_t)info.st_dev;
+    return 0;
+}
+
 int32_t linux_modified_time(const fdn_string *path, int64_t *nanoseconds) {
     char name[PATH_MAX];
     struct stat info;

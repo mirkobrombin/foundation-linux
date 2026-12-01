@@ -10,7 +10,7 @@ Linux has.
 | Mounts | `Mount`, `Unmount`, `ChangeRoot`, `MountMapped` (idmapped mounts), and the mount flag functions |
 | Encryption | `AddEncryptionKey`, `RemoveEncryptionKey`, `SetEncryptionPolicy` (fscrypt v2 policies) |
 | Devices | `Open`, `File.Control`, `MakeCharacterDevice`, `MakeBlockDevice`, `NVMeHealthLog` |
-| Files | `ReadRange`, `WriteRange`, `WriteWhole`, `HardLink`, `SymbolicLink`, `ReadLink`, `ResolvePath`, `SyncPath`, `Status`, `SameFile`, `MakeDirectory`, `Rename`, `RemovePath`, `OpenToInspect`, `CreateNew`, `DescriptorStatus`, `ModifiedTime`, `ChangeOwner`, `ChangeLinkOwner`, `Owner`, `FreeSpace` |
+| Files | `ReadRange`, `WriteRange`, `WriteWhole`, `HardLink`, `SymbolicLink`, `ReadLink`, `ResolvePath`, `SyncPath`, `Status`, `SameFile`, `MakeDirectory`, `Rename`, `RemovePath`, `OpenToInspect`, `CreateNew`, `DescriptorStatus`, `DescriptorDevice`, `ModifiedTime`, `ChangeOwner`, `ChangeLinkOwner`, `Owner`, `FreeSpace` |
 | Processes | `Start`, `Reap`, `WaitFor`, `Signal`, `End`, `Alive`, `ProcessGroup`, `AdoptOrphans`, `Execute`, `RunAttached`, `RunFed`, `Process`, `User`, `Pause` |
 | Links | `EvalSymlinks` follows every symbolic link in a path, with the results and error texts of Go's `filepath.EvalSymlinks` |
 | Roots | `OpenRoot`; `Root.Open`, `Status`, `ReadLink`, `MakeDirectory`, `ChangeOwner`, `ChangeMode`, `SetTimes`, `SymbolicLink`, `Remove`, `RemoveAll`, `Rename`, `List`, `MakeAll`, `IsDirectory`: file operations confined beneath a directory, as Go's `os.Root` |
