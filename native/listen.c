@@ -368,3 +368,85 @@ int32_t linux_connect_local(const fdn_string *path, uint64_t milliseconds,
     *out = descriptor;
     return 0;
 }
+
+/* Fills a Unix address from a path, or from an abstract name written with
+ * a leading '@'. */
+static int listen_local_address(const fdn_string *path, struct sockaddr_un *address,
+                                socklen_t *length) {
+    if (path == NULL || path->length == 0 ||
+        path->length >= sizeof(address->sun_path) ||
+        memchr(path->data, '\0', path->length) != NULL) {
+        return ENAMETOOLONG;
+    }
+    memset(address, 0, sizeof(*address));
+    address->sun_family = AF_UNIX;
+    memcpy(address->sun_path, path->data, path->length);
+    *length = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + path->length);
+    if (path->data[0] == '@') {
+        address->sun_path[0] = '\0';
+    } else {
+        *length += 1;
+    }
+    return 0;
+}
+
+/* Sends one datagram from a Unix socket to a path or an abstract name. */
+int32_t linux_listen_send_local(int32_t descriptor, const fdn_string *path,
+                                const uint8_t *data, uint64_t size) {
+    struct sockaddr_un address;
+    socklen_t length = 0;
+    ssize_t sent;
+    const int code = listen_local_address(path, &address, &length);
+    if (code != 0) {
+        return code;
+    }
+    do {
+        sent = sendto(descriptor, data, (size_t)size, MSG_NOSIGNAL,
+                      (struct sockaddr *)&address, length);
+    } while (sent < 0 && errno == EINTR);
+    return sent < 0 ? errno : 0;
+}
+
+/* Receives one datagram on a Unix socket and writes where it came from:
+ * a path, an abstract name with a leading '@', or nothing for a sender
+ * with no name. */
+int32_t linux_listen_receive_local(int32_t descriptor, uint8_t *data, uint64_t limit,
+                                   uint64_t *count, uint8_t *from, uint64_t from_limit,
+                                   uint64_t *from_count) {
+    struct sockaddr_un address;
+    socklen_t size = sizeof(address);
+    size_t named;
+    ssize_t got;
+    *count = 0;
+    *from_count = 0;
+    memset(&address, 0, sizeof(address));
+    do {
+        got = recvfrom(descriptor, data, (size_t)limit, 0, (struct sockaddr *)&address, &size);
+    } while (got < 0 && errno == EINTR);
+    if (got < 0) {
+        return errno;
+    }
+    *count = (uint64_t)got;
+    if (size <= offsetof(struct sockaddr_un, sun_path)) {
+        return 0;
+    }
+    named = (size_t)size - offsetof(struct sockaddr_un, sun_path);
+    if (address.sun_path[0] == '\0') {
+        if (named > from_limit) {
+            named = (size_t)from_limit;
+        }
+        if (named > 0) {
+            from[0] = '@';
+            memcpy(from + 1, address.sun_path + 1, named - 1);
+        }
+        *from_count = named;
+        return 0;
+    }
+    named = strnlen(address.sun_path, named);
+    if (named > from_limit) {
+        named = (size_t)from_limit;
+    }
+    memcpy(from, address.sun_path, named);
+    *from_count = named;
+    return 0;
+}

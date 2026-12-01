@@ -1,6 +1,24 @@
 package linux
 
 import std.bytes
+import texts
+
+extern c fn listenSendLocalNative(
+    descriptor i32,
+    path String,
+    data *u8,
+    size u64
+) i32 as linux_listen_send_local
+
+extern c fn listenReceiveLocalNative(
+    descriptor i32,
+    data *u8,
+    limit u64,
+    &count u64,
+    from *u8,
+    fromLimit u64,
+    &fromCount u64
+) i32 as linux_listen_receive_local
 
 extern c fn listenLocalNative(
     path String,
@@ -227,6 +245,84 @@ fn ReceiveDatagram(descriptor i32, limit u64) Result<Datagram, Error> {
                 Group = group
             }
         })
+    }
+    .Err(.Invalid)
+}
+
+// Sends one datagram from a Unix datagram socket to a path, or to an
+// abstract name written with a leading `@`, as a socket bound with
+// `BindLocal` answers whoever wrote to it.
+fn SendLocalTo(
+    descriptor i32,
+    path String,
+    data bytes.Bytes
+) Result<void, Error> {
+    const size = data.Len() else {
+        return .Err(.Invalid)
+    }
+    if size > MaxRange() return .Err(.Invalid)
+    // SAFETY: `buffer` holds `size` bytes until it is released here.
+    unsafe {
+        const buffer = bufferNative(size)
+        const filled = data.CopyToRaw(buffer, size)
+        var code i32 = 22
+        match filled {
+            Ok: {
+                code = listenSendLocalNative(descriptor, path, buffer, size)
+            }
+            Err(error): {}
+        }
+        releaseNative(buffer)
+        return check(code)
+    }
+    .Err(.Invalid)
+}
+
+// One datagram on a Unix socket and where it came from.
+struct LocalReceived {
+    // Holds what was sent.
+    Data own bytes.Bytes
+    // Holds the path of the sender, its abstract name with a leading `@`,
+    // or nothing for a sender with no name.
+    From String
+}
+
+// Receives one datagram of at most limit bytes on a Unix datagram socket,
+// with where it came from, to answer it with `SendLocalTo`.
+fn ReceiveLocalFrom(descriptor i32, limit u64) Result<LocalReceived, Error> {
+    if limit > MaxRange() return .Err(.Invalid)
+    var count u64 = 0
+    var fromCount u64 = 0
+    // SAFETY: `buffer` and `from` hold their sizes until released.
+    unsafe {
+        const buffer = bufferNative(limit)
+        const from = bufferNative(108)
+        const code = listenReceiveLocalNative(
+            descriptor,
+            buffer,
+            limit,
+            &count,
+            from,
+            108,
+            &fromCount
+        )
+        if code != 0 {
+            releaseNative(buffer)
+            releaseNative(from)
+            return .Err(errorFor(code))
+        }
+        const copied = bytes.CopyFromRaw(buffer, count)
+        releaseNative(buffer)
+        const value = copied else {
+            releaseNative(from)
+            return .Err(.Other(5))
+        }
+        const sender = bytes.CopyFromRaw(from, fromCount)
+        releaseNative(from)
+        const named = sender else {
+            return .Err(.Other(5))
+        }
+        return .Ok(LocalReceived { Data = value From = texts.Lossy(named) })
     }
     .Err(.Invalid)
 }

@@ -151,6 +151,68 @@ test "an unnamed datagram socket reaches a peer that only listens" {
     }
 }
 
+test "a bound datagram socket answers whoever wrote to it" {
+    const dir = fs.CreateTempDirectory(scratch(), "linux-answer-") else {
+        panic("cannot create a directory")
+    }
+    const server = BindLocal(dir + "/control") else {
+        panic("cannot bind the server")
+    }
+    const client = LocalDatagram(dir + "/.client", dir + "/control") else {
+        panic("cannot reach the server")
+    }
+    client.Send(bytes.FromText("PING")) else {
+        panic("cannot send")
+    }
+    const asked = ReceiveLocalFrom(server, 64) else {
+        panic("cannot receive")
+    }
+    expect(asked.From == dir + "/.client")
+    const question = asked.Data.Text() else {
+        panic("not text")
+    }
+    expect(question == "PING")
+    SendLocalTo(server, asked.From, bytes.FromText("PONG")) else {
+        panic("cannot answer")
+    }
+    const answer = client.Receive(64, 2000) else {
+        panic("no answer")
+    }
+    const answered = answer.Text() else {
+        panic("not text")
+    }
+    expect(answered == "PONG")
+    const unnamed = LocalDatagramTo(dir + "/control") else {
+        panic("cannot reach the server")
+    }
+    unnamed.Send(bytes.FromText("x")) else {
+        panic("cannot send")
+    }
+    const anonymous = ReceiveLocalFrom(server, 64) else {
+        panic("cannot receive")
+    }
+    expect(anonymous.From == "")
+    const abstract = BindLocal("@linux-answer-test") else {
+        panic("cannot bind an abstract name")
+    }
+    SendLocalTo(server, "@linux-answer-test", bytes.FromText("hi")) else {
+        panic("cannot send to an abstract name")
+    }
+    const got = ReceiveLocalFrom(abstract, 64) else {
+        panic("cannot receive on an abstract name")
+    }
+    expect(got.From == dir + "/control")
+    match SendLocalTo(server, "", bytes.FromText("x")) {
+        Ok: panic("an empty path was taken")
+        Err(error): {}
+    }
+    CloseDescriptor(server)
+    CloseDescriptor(abstract)
+    fs.RemoveTree(dir, 16, 16) else {
+        panic("cannot remove the directory")
+    }
+}
+
 test "a client connects to a listening Unix socket and gives up on silence" {
     const dir = fs.CreateTempDirectory(scratch(), "linux-connect-") else {
         panic("cannot create a directory")
