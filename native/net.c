@@ -234,7 +234,8 @@ int32_t linux_net_receive_from(int32_t descriptor, uint8_t *data, uint64_t limit
 }
 
 /* Lists the addresses of the network interfaces that are up, one per
- * line: name, tab, address, tab, prefix length. */
+ * line: name, tab, address, tab, prefix length, tab, 1 when the
+ * interface is also running and 0 when it is not. */
 int32_t linux_net_interfaces(uint8_t *out, uint64_t limit, uint64_t *count) {
     struct ifaddrs *list;
     struct ifaddrs *entry;
@@ -275,8 +276,9 @@ int32_t linux_net_interfaces(uint8_t *out, uint64_t limit, uint64_t *count) {
         for (index = 0; mask != NULL && index < width; index++) {
             prefix += (unsigned)__builtin_popcount(mask[index]);
         }
-        written = snprintf((char *)out + used, (size_t)limit - used, "%s\t%s\t%u\n",
-                           entry->ifa_name, host, prefix);
+        written = snprintf((char *)out + used, (size_t)limit - used, "%s\t%s\t%u\t%d\n",
+                           entry->ifa_name, host, prefix,
+                           (entry->ifa_flags & IFF_RUNNING) != 0);
         if (written < 0 || (size_t)written >= (size_t)limit - used) {
             freeifaddrs(list);
             return ENOBUFS;

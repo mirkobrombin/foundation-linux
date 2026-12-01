@@ -1,6 +1,6 @@
 format foundation.lock/v1
-root linux 0.1.36
+root linux 0.1.37
 target linux
-foreign c linux-native 0.1.22 path native abi c/v1 sha256:5fcc7a247d921fbdca237620eeec30fd3b89beb6a504a2a374da8d82136b8b5f
-package texts 0.1.8 sha256:6999aabe097519d24cf86eb1a0a2dbbea285043c8decd09d258afaed91a6e938 registry foundation
+foreign c linux-native 0.1.22 path native abi c/v1 sha256:155b30ce65e7b6ffdb4c1a93db661da1399e3abe2d980214bdf4339957485a5e
+package texts 0.1.9 sha256:8f044f3feb498baadd5580f290e4e779ba99f6a2cadf881648b786bbd4f8a5c3 registry foundation
 edge linux texts

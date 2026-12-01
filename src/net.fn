@@ -195,6 +195,9 @@ struct InterfaceAddress {
     Address String
     // Holds the length of the network prefix in bits.
     Prefix u32
+    // Tells whether the interface is running as well as up: its link is
+    // ready to carry traffic.
+    Running bool
 }
 
 // Lists the IPv4 and IPv6 addresses of the network interfaces that are
@@ -223,11 +226,12 @@ fn InterfaceAddresses() Result<own collections.Queue<InterfaceAddress>, Error> {
     while index < lines.Len() {
         const fields = texts.Split(lines.At(index), 9)
         index += 1
-        if fields.Len() != 3 continue
+        if fields.Len() != 4 continue
         out.Enqueue(InterfaceAddress {
             Interface = text.Copy(fields.At(0))
             Address = text.Copy(fields.At(1))
             Prefix = prefixOf(fields.At(2))
+            Running = fields.At(3) == "1"
         })
     }
     .Ok(out)

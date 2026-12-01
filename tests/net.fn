@@ -143,7 +143,7 @@ test "a datagram goes to an address and comes back with its sender" {
     CloseDescriptor(other)
 }
 
-test "the loopback interface is listed with its prefix" {
+test "the loopback interface is listed running with its prefix" {
     const made = InterfaceAddresses() else {
         panic("cannot list the interfaces")
     }
@@ -157,7 +157,8 @@ test "the loopback interface is listed with its prefix" {
             }
             Some(entry): {
                 if entry.Address == "127.0.0.1" {
-                    found = entry.Interface == "lo" && entry.Prefix == 8
+                    found = entry.Interface == "lo" && entry.Prefix == 8 &&
+                        entry.Running
                 }
             }
         }
