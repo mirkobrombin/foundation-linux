@@ -604,6 +604,30 @@ fn WriteSome(descriptor i32, data bytes.Bytes) Result<u64, Error> {
     .Err(.Invalid)
 }
 
+// Writes all of some bytes to a descriptor, taking as many writes as it
+// needs. A descriptor that takes nothing fails with `.Invalid`.
+fn WriteAll(descriptor i32, data bytes.Bytes) Result<void, Error> {
+    const copied = data.Copy() else {
+        return .Err(.Invalid)
+    }
+    var rest = copied
+    while true {
+        const size = rest.Len() else {
+            return .Err(.Invalid)
+        }
+        if size == 0 return .Ok
+        const written = WriteSome(descriptor, rest) else error {
+            return .Err(error)
+        }
+        if written == 0 return .Err(.Invalid)
+        const after = rest.Slice(written, size) else {
+            return .Err(.Invalid)
+        }
+        rest = after
+    }
+    .Ok
+}
+
 // Writes bytes to a Unix socket and hands a descriptor over with them:
 // the other side receives a descriptor of its own for the same open
 // file. Returns how many bytes the socket took; the descriptor went

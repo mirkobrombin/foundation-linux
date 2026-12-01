@@ -329,3 +329,45 @@ test "a write nobody reads fails instead of ending the process" {
     }
     CloseDescriptor(ends.Writer)
 }
+
+test "every byte is written, and a full pipe that may not wait is an error" {
+    const ends = Pipe() else {
+        panic("cannot create a pipe")
+    }
+    const sized = bytes.NewBuilder(200000) else {
+        panic("out of memory")
+    }
+    var builder = sized
+    var index = 0
+    while index < 200000 {
+        builder.WriteByte(120) else {
+            panic("out of memory")
+        }
+        index += 1
+    }
+    const large = builder.Finish() else {
+        panic("out of memory")
+    }
+    const small = large.Slice(0, 1000) else {
+        panic("cannot cut")
+    }
+    WriteAll(ends.Writer, small) else {
+        panic("cannot write")
+    }
+    const back = ReadSome(ends.Reader, 4096) else {
+        panic("cannot read")
+    }
+    const got = back.Len() else {
+        panic("cannot measure")
+    }
+    expect(got == 1000)
+    DoNotWait(ends.Writer) else {
+        panic("cannot stop waiting")
+    }
+    match WriteAll(ends.Writer, large) {
+        Ok: panic("a full pipe took everything")
+        Err(error): expect(NothingYet(error))
+    }
+    CloseDescriptor(ends.Reader)
+    CloseDescriptor(ends.Writer)
+}
