@@ -426,3 +426,32 @@ int32_t linux_set_environment(const fdn_string *name,
     fdn_dealloc(held);
     return code;
 }
+
+extern char **environ;
+
+/* Returns the environment of this program as it is now, each entry
+ * followed by a NUL byte. */
+fdn_string linux_environment(void) {
+    fdn_string result;
+    size_t total = 0;
+    size_t offset = 0;
+    char **entry;
+    char *copy;
+    for (entry = environ; entry != NULL && *entry != NULL; ++entry) {
+        total += strlen(*entry) + 1;
+    }
+    copy = fdn_alloc(total + 1);
+    for (entry = environ; entry != NULL && *entry != NULL; ++entry) {
+        const size_t length = strlen(*entry);
+        memcpy(copy + offset, *entry, length);
+        tool_clean((unsigned char *)copy + offset, length);
+        offset += length;
+        copy[offset] = '\0';
+        offset += 1;
+    }
+    copy[total] = '\0';
+    result.data = copy;
+    result.length = total;
+    result.owned = 1;
+    return result;
+}

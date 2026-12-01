@@ -3,6 +3,8 @@ package linux
 import std.format
 import std.text
 
+extern c fn environmentNative() String as linux_environment
+
 extern c fn runToolNative(
     path String,
     arguments String,
@@ -136,6 +138,13 @@ fn RunTool(tool Tool) Result<ToolEnd, Error> {
 // there is none.
 fn FindProgram(name String) String {
     findProgramNative(name)
+}
+
+// Returns the environment of this program as it is now, as
+// `Tool.Environment` takes it: `NAME=value` entries with a NUL byte after
+// each. Bytes that are not UTF-8 read as `?`.
+fn Environment() String {
+    environmentNative()
 }
 
 // Gives a variable of the environment a value, for this program and the

@@ -72,6 +72,17 @@ test "a tool can be given an environment of its own" {
     expect(shown.Output == "mine|" && shown.Succeeded())
 }
 
+test "the environment of this program can be handed on with more" {
+    SetEnvironment("LINUX_ENVIRONMENT_TEST", "kept") else {
+        panic("cannot set")
+    }
+    const now = Environment()
+    var tool = scripted("printf '%s|%s' \"$LINUX_ENVIRONMENT_TEST\" \"$EXTRA\"")
+    tool.Environment = now + "EXTRA=added\0"
+    const shown = finished(tool)
+    expect(shown.Output == "kept|added" && shown.Succeeded())
+}
+
 test "how a tool ended reads as Go words it" {
     const exited = finished(scripted("exit 130"))
     expect(exited.ExitCode == 130 && exited.Signal == 0)
