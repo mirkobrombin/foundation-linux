@@ -1,0 +1,46 @@
+package linux
+
+
+fn linkTree() String {
+    const place = rootPlace("evallinks")
+    const root = OpenRoot(place) else {
+        panic("cannot open the root")
+    }
+    must(root.MakeDirectory("a", 493), "a")
+    must(root.MakeDirectory("a/b", 493), "a/b")
+    putIn(root, "a/file", "x")
+    root.Close()
+    const base = place
+    must(SymbolicLink("a/b", base + "/rel"), "rel")
+    must(SymbolicLink("/", base + "/root"), "root")
+    must(SymbolicLink("../file", base + "/a/b/up"), "up")
+    must(SymbolicLink("rel", base + "/chain"), "chain")
+    must(SymbolicLink("loop2", base + "/loop1"), "loop1")
+    must(SymbolicLink("loop1", base + "/loop2"), "loop2")
+    must(SymbolicLink("missing", base + "/dangling"), "dangling")
+    base
+}
+
+fn evaluated(path String) String {
+    match EvalSymlinks(path) {
+        Ok(found): "ok " + found
+        Err(reason): "err " + reason
+    }
+}
+
+test "links are followed as Go's EvalSymlinks follows them" {
+    const base = linkTree()
+    expect(evaluated(base + "/rel") == "ok " + base + "/a/b")
+    expect(evaluated(base + "/chain/up") == "ok " + base + "/a/file")
+    expect(evaluated(base + "/root") == "ok /")
+    expect(evaluated(base + "/root/../") == "ok /")
+    expect(evaluated(base + "/./a//b/..") == "ok " + base + "/a")
+    expect(evaluated(base + "/a/file/x") == "err not a directory")
+    const gone = "err lstat " + base + "/missing: no such file or directory"
+    expect(evaluated(base + "/missing") == gone)
+    expect(evaluated(base + "/dangling") == gone)
+    expect(evaluated(base + "/loop1") == "err EvalSymlinks: too many links")
+    expect(evaluated("") == "ok .")
+    expect(evaluated("..") == "ok ..")
+    expect(evaluated("/") == "ok /")
+}

@@ -1,0 +1,136 @@
+package linux
+
+import std.text
+import texts
+
+fn slashAt(value String, index u64) bool {
+    texts.ByteAt(value, index) == 47
+}
+
+fn lastSlash(value String, floor u64) Option<u64> {
+    var index = text.ByteLen(value)
+    while index > floor {
+        index -= 1
+        if slashAt(value, index) return .Some(index)
+    }
+    .None
+}
+
+// Walks a path one name at a time as Go's filepath.EvalSymlinks does.
+struct linkWalk {
+    path String
+    dest String
+    root u64
+    start u64
+    links i32
+
+    fn up(&self) void {
+        match lastSlash(self.dest, self.root) {
+            Some(found): {
+                const size = text.ByteLen(self.dest)
+                if texts.Slice(self.dest, found + 1, size) != ".." {
+                    self.dest = texts.Slice(self.dest, 0, found)
+                    return
+                }
+            }
+            None: {}
+        }
+        if text.ByteLen(self.dest) > self.root {
+            self.dest += "/"
+        }
+        self.dest += ".."
+    }
+
+    fn follow(&self, end u64) Result<void, String> {
+        self.links += 1
+        if self.links > 255 return .Err("EvalSymlinks: too many links")
+        const link = ReadLink(self.dest) else error {
+            return .Err("readlink " + self.dest + ": " + Describe(error))
+        }
+        self.path = link + texts.Slice(self.path, end, text.ByteLen(self.path))
+        if text.ByteLen(link) > 0 && slashAt(link, 0) {
+            self.dest = "/"
+            self.root = 1
+            self.start = 1
+            return .Ok
+        }
+        match lastSlash(self.dest, self.root) {
+            Some(found): {
+                self.dest = texts.Slice(self.dest, 0, found)
+            }
+            None: {
+                self.dest = texts.Slice(self.dest, 0, self.root)
+            }
+        }
+        self.start = 0
+        .Ok
+    }
+
+    fn step(&self, name String, end u64) Result<void, String> {
+        const size = text.ByteLen(self.dest)
+        if size > 0 && !slashAt(self.dest, size - 1) {
+            self.dest += "/"
+        }
+        self.dest += name
+        const found = LinkStatus(self.dest) else error {
+            return .Err("lstat " + self.dest + ": " + Describe(error))
+        }
+        if !found.IsSymbolicLink() {
+            const more = end < text.ByteLen(self.path)
+            if !found.IsDirectory() && more return .Err(ErrorText(20))
+            self.start = end
+            return .Ok
+        }
+        self.follow(end)
+    }
+}
+
+fn skipSlashes(path String, from u64) u64 {
+    var index = from
+    while index < text.ByteLen(path) && slashAt(path, index) {
+        index += 1
+    }
+    index
+}
+
+fn nameEnd(path String, from u64) u64 {
+    var index = from
+    while index < text.ByteLen(path) && !slashAt(path, index) {
+        index += 1
+    }
+    index
+}
+
+// Returns a path with every symbolic link in it followed, as Go's
+// filepath.EvalSymlinks does: a relative path stays relative, every name
+// on the way must exist, and failures are worded as Go words them.
+fn EvalSymlinks(path String) Result<String, String> {
+    var root u64 = 0
+    if slashAt(path, 0) {
+        root = 1
+    }
+    var walk = linkWalk {
+        path = text.Copy(path)
+        dest = texts.Slice(path, 0, root)
+        root = root
+        start = root
+        links = 0
+    }
+    while walk.start < text.ByteLen(walk.path) {
+        walk.start = skipSlashes(walk.path, walk.start)
+        const end = nameEnd(walk.path, walk.start)
+        if end == walk.start break
+        const name = texts.Slice(walk.path, walk.start, end)
+        if name == "." || name == ".." {
+            if name == ".." {
+                walk.up()
+            }
+            walk.start = end
+            continue
+        }
+        walk.step(name, end) else reason {
+            return .Err(reason)
+        }
+    }
+    .Ok(texts.CleanPath(walk.dest))
+}
