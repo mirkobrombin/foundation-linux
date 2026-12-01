@@ -1,0 +1,279 @@
+package linux
+
+import std.bytes
+import std.fs
+import std.text
+import texts
+
+fn waitFor(poller Poller, token u64) Ready {
+    const ready = poller.Wait(3000) else {
+        panic("cannot wait")
+    }
+    expect(!ready.TimedOut && ready.Token == token)
+    ready
+}
+
+test "a TCP connection comes up without waiting and names both ends" {
+    const listener = ListenInternet("127.0.0.1:47401") else {
+        panic("cannot listen on the loopback")
+    }
+    const client = ConnectInternet("127.0.0.1:47401") else {
+        panic("cannot start the connection")
+    }
+    const opened = NewPoller() else {
+        panic("cannot create a poller")
+    }
+    const poller = opened
+    poller.Watch(client, 1) else {
+        panic("cannot watch the client")
+    }
+    poller.WatchWritable(client, 1, true) else {
+        panic("cannot watch for writes")
+    }
+    const ready = waitFor(poller, 1)
+    expect(ready.Writable)
+    ConnectOutcome(client) else {
+        panic("the connection failed")
+    }
+    poller.WatchWritable(client, 1, false) else {
+        panic("cannot stop watching for writes")
+    }
+    const accepted = Accept(listener) else {
+        panic("cannot accept")
+    }
+    const local = LocalAddress(accepted.Descriptor) else {
+        panic("no local address")
+    }
+    expect(local == "127.0.0.1:47401")
+    const remote = RemoteAddress(client) else {
+        panic("no remote address")
+    }
+    expect(remote == "127.0.0.1:47401")
+    const peer = RemoteAddress(accepted.Descriptor) else {
+        panic("no peer address")
+    }
+    expect(text.StartsWith(peer, "127.0.0.1:"))
+    const written = WriteSome(client, bytes.FromText("hello")) else {
+        panic("cannot write")
+    }
+    expect(written == 5)
+    poller.Watch(accepted.Descriptor, 2) else {
+        panic("cannot watch the connection")
+    }
+    discard waitFor(poller, 2)
+    const read = ReadSome(accepted.Descriptor, 64) else {
+        panic("cannot read")
+    }
+    expect(texts.Lossy(read) == "hello")
+    CloseDescriptor(accepted.Descriptor)
+    CloseDescriptor(client)
+    CloseDescriptor(listener)
+}
+
+test "a refused connection and a bad address are told apart" {
+    const client = ConnectInternet("127.0.0.1:47409") else {
+        panic("cannot start the connection")
+    }
+    const opened = NewPoller() else {
+        panic("cannot create a poller")
+    }
+    const poller = opened
+    poller.Watch(client, 1) else {
+        panic("cannot watch the client")
+    }
+    poller.WatchWritable(client, 1, true) else {
+        panic("cannot watch for writes")
+    }
+    discard waitFor(poller, 1)
+    const outcome = ConnectOutcome(client)
+    match outcome {
+        Ok: panic("connected to a closed port")
+        Err(error): expect(Describe(error) != "")
+    }
+    CloseDescriptor(client)
+    const bad = ConnectInternet("localhost:80")
+    match bad {
+        Ok(found): panic("connected to a name")
+        Err(error): match error {
+            Invalid: pass()
+            _: panic("a name is not an address")
+        }
+    }
+}
+
+test "a datagram goes to an address and comes back with its sender" {
+    const one = BindInternet("127.0.0.1:47403") else {
+        panic("cannot bind")
+    }
+    const other = BindInternet(":47404") else {
+        panic("cannot bind every address")
+    }
+    AllowBroadcast(other) else {
+        panic("cannot allow broadcast")
+    }
+    SendTo(other, "127.0.0.1:47403", bytes.FromText("probe")) else {
+        panic("cannot send")
+    }
+    const opened = NewPoller() else {
+        panic("cannot create a poller")
+    }
+    const poller = opened
+    poller.Watch(one, 1) else {
+        panic("cannot watch")
+    }
+    discard waitFor(poller, 1)
+    const got = ReceiveFrom(one, 64) else {
+        panic("cannot receive")
+    }
+    expect(texts.Lossy(got.Data) == "probe")
+    expect(got.From == "127.0.0.1:47404")
+    SendTo(one, got.From, bytes.FromText("answer")) else {
+        panic("cannot answer")
+    }
+    poller.Watch(other, 2) else {
+        panic("cannot watch")
+    }
+    discard waitFor(poller, 2)
+    const back = ReceiveFrom(other, 64) else {
+        panic("cannot receive the answer")
+    }
+    expect(texts.Lossy(back.Data) == "answer")
+    expect(back.From == "127.0.0.1:47403")
+    CloseDescriptor(one)
+    CloseDescriptor(other)
+}
+
+test "the loopback interface is listed with its prefix" {
+    const made = InterfaceAddresses() else {
+        panic("cannot list the interfaces")
+    }
+    var listed = made
+    var found = false
+    while true {
+        const next = listed.Dequeue()
+        match next {
+            None: {
+                break
+            }
+            Some(entry): {
+                if entry.Address == "127.0.0.1" {
+                    found = entry.Interface == "lo" && entry.Prefix == 8
+                }
+            }
+        }
+    }
+    expect(found)
+}
+
+test "a file in memory is mapped, written and read back" {
+    const descriptor = MemoryFile("test", 8192) else {
+        panic("cannot make a memory file")
+    }
+    const writer = Map(descriptor, 0, 8192, .ReadWrite) else {
+        panic("cannot map")
+    }
+    writer.Write(4090, bytes.FromText("across")) else {
+        panic("cannot write")
+    }
+    const reader = Map(descriptor, 0, 8192, .Read) else {
+        panic("cannot map to read")
+    }
+    const read = reader.Read(4090, 6) else {
+        panic("cannot read")
+    }
+    expect(texts.Lossy(read) == "across")
+    expect(reader.Size() == 8192)
+    const outside = reader.Read(8190, 6)
+    match outside {
+        Ok(found): panic("read past the end")
+        Err(error): pass()
+    }
+    Resize(descriptor, 4096) else {
+        panic("cannot resize")
+    }
+    CloseDescriptor(descriptor)
+}
+
+test "every descriptor sent along a message is taken" {
+    const dir = fs.CreateTempDirectory(scratch(), "linux-") else {
+        panic("cannot create a directory")
+    }
+    const path = dir + "/many.sock"
+    const listener = ListenLocal(path) else {
+        panic("cannot listen")
+    }
+    const client = ConnectLocal(path, 2000) else {
+        panic("cannot connect")
+    }
+    const opened = NewPoller() else {
+        panic("cannot create a poller")
+    }
+    const poller = opened
+    poller.Watch(listener, 1) else {
+        panic("cannot watch the listener")
+    }
+    discard waitFor(poller, 1)
+    const accepted = Accept(listener) else {
+        panic("cannot accept")
+    }
+    const first = MemoryFile("first", 16) else {
+        panic("cannot make a file")
+    }
+    const second = MemoryFile("second", 16) else {
+        panic("cannot make a file")
+    }
+    const one = WriteWithDescriptor(client, bytes.FromText("1"), first) else {
+        panic("cannot send")
+    }
+    const two = WriteWithDescriptor(client, bytes.FromText("2"), second) else {
+        panic("cannot send")
+    }
+    expect(one == 1 && two == 1)
+    poller.Watch(accepted.Descriptor, 2) else {
+        panic("cannot watch the connection")
+    }
+    discard waitFor(poller, 2)
+    const received = ReadWithDescriptors(accepted.Descriptor, 64) else {
+        panic("cannot receive")
+    }
+    var carried = received
+    var count = 0
+    var all = texts.Lossy(carried.Data)
+    while true {
+        const next = carried.Descriptors.Dequeue()
+        match next {
+            None: {
+                break
+            }
+            Some(passed): {
+                count += 1
+                CloseDescriptor(passed)
+            }
+        }
+    }
+    if count == 1 {
+        const rest = ReadWithDescriptors(accepted.Descriptor, 64) else {
+            panic("cannot receive the second")
+        }
+        var more = rest
+        all += texts.Lossy(more.Data)
+        while true {
+            const next = more.Descriptors.Dequeue()
+            match next {
+                None: {
+                    break
+                }
+                Some(passed): {
+                    count += 1
+                    CloseDescriptor(passed)
+                }
+            }
+        }
+    }
+    expect(all == "12" && count == 2)
+    CloseDescriptor(first)
+    CloseDescriptor(second)
+    CloseDescriptor(accepted.Descriptor)
+    CloseDescriptor(client)
+    CloseDescriptor(listener)
+}

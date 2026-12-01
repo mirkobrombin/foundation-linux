@@ -1,0 +1,140 @@
+package linux
+
+import std.bytes
+
+extern c fn memoryFileNative(
+    name String,
+    size u64,
+    &descriptor i32
+) i32 as linux_memory_file
+
+extern c fn memoryResizeNative(
+    descriptor i32,
+    size u64
+) i32 as linux_memory_resize
+
+extern c fn memoryMapNative(
+    descriptor i32,
+    offset u64,
+    size u64,
+    access i32,
+    &address u64
+) i32 as linux_memory_map
+
+extern c fn memoryUnmapNative(address u64, size u64) i32 as linux_memory_unmap
+
+extern c fn memoryReadNative(
+    address u64,
+    offset u64,
+    out *u8,
+    size u64
+) void as linux_memory_read
+
+extern c fn memoryWriteNative(
+    address u64,
+    offset u64,
+    data *u8,
+    size u64
+) void as linux_memory_write
+
+// Makes an anonymous file that lives in memory, of the given size, and
+// returns its descriptor. The name only shows in `/proc`.
+fn MemoryFile(name String, size u64) Result<i32, Error> {
+    var descriptor i32 = -1
+    const code = memoryFileNative(name, size, &descriptor)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(descriptor)
+}
+
+// Sets the size of a file to the given number of bytes.
+fn Resize(descriptor i32, size u64) Result<void, Error> {
+    check(memoryResizeNative(descriptor, size))
+}
+
+// A part of a file mapped into memory, shared with every other mapping
+// of the same file. It is unmapped when its owner goes away.
+struct Mapping {
+    address u64
+    size u64
+
+    // Returns the size of the mapping in bytes.
+    fn Size(self) u64 {
+        self.size
+    }
+
+    // Copies `size` bytes from `offset` out of the mapping.
+    fn Read(self, offset u64, size u64) Result<own bytes.Bytes, Error> {
+        if offset > self.size || size > self.size - offset return .Err(.Invalid)
+        if size > MaxRange() return .Err(.Invalid)
+        // SAFETY: the range is mapped; `buffer` lives until released.
+        unsafe {
+            const buffer = bufferNative(size)
+            memoryReadNative(self.address, offset, buffer, size)
+            const copied = bytes.CopyFromRaw(buffer, size)
+            releaseNative(buffer)
+            const value = copied else {
+                return .Err(.Other(5))
+            }
+            return .Ok(value)
+        }
+        .Err(.Invalid)
+    }
+
+    // Copies bytes into the mapping at `offset`.
+    fn Write(self, offset u64, data bytes.Bytes) Result<void, Error> {
+        const size = data.Len() else {
+            return .Err(.Invalid)
+        }
+        if offset > self.size || size > self.size - offset return .Err(.Invalid)
+        // SAFETY: the range is mapped; `buffer` lives until released.
+        unsafe {
+            const buffer = bufferNative(size)
+            const filled = data.CopyToRaw(buffer, size)
+            match filled {
+                Ok: memoryWriteNative(self.address, offset, buffer, size)
+                Err(error): {
+                    releaseNative(buffer)
+                    return .Err(.Invalid)
+                }
+            }
+            releaseNative(buffer)
+            return .Ok
+        }
+        .Err(.Invalid)
+    }
+
+    fn drop(&self) void {
+        if self.size == 0 return
+        // A mapping that cannot be removed is gone with the process.
+        discard memoryUnmapNative(self.address, self.size)
+        self.size = 0
+    }
+}
+
+// Tells what a mapping may do with its memory.
+enum MapAccess {
+    // Reads only.
+    Read
+    // Writes only.
+    Write
+    // Reads and writes.
+    ReadWrite
+}
+
+// Maps `size` bytes of a descriptor from `offset` into memory.
+fn Map(
+    descriptor i32,
+    offset u64,
+    size u64,
+    access MapAccess
+) Result<own Mapping, Error> {
+    const flags = match access {
+        Read: 1
+        Write: 2
+        ReadWrite: 3
+    }
+    var address u64 = 0
+    const code = memoryMapNative(descriptor, offset, size, flags, &address)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(own Mapping { address = address size = size })
+}

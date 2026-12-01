@@ -1,0 +1,315 @@
+package linux
+
+import std.bytes
+import std.collections
+import std.text
+import texts
+
+extern c fn netConnectNative(
+    where String,
+    &descriptor i32
+) i32 as linux_net_connect
+
+extern c fn netOutcomeNative(descriptor i32) i32 as linux_net_outcome
+
+extern c fn netAddressNative(
+    descriptor i32,
+    which i32,
+    out *u8,
+    limit u64,
+    &count u64
+) i32 as linux_net_address
+
+extern c fn netBroadcastNative(descriptor i32) i32 as linux_net_broadcast
+
+extern c fn netSendToNative(
+    descriptor i32,
+    where String,
+    data *u8,
+    size u64
+) i32 as linux_net_send_to
+
+extern c fn netReceiveFromNative(
+    descriptor i32,
+    data *u8,
+    limit u64,
+    &count u64,
+    from *u8,
+    fromLimit u64,
+    &fromCount u64
+) i32 as linux_net_receive_from
+
+extern c fn netInterfacesNative(
+    out *u8,
+    limit u64,
+    &count u64
+) i32 as linux_net_interfaces
+
+extern c fn netReceiveDescriptorsNative(
+    descriptor i32,
+    data *u8,
+    limit u64,
+    &count u64,
+    passed *u8,
+    &passedCount u64
+) i32 as linux_net_receive_descriptors
+
+// Starts a TCP connection to a numeric `address:port` or
+// `[address]:port` and returns its descriptor at once. The descriptor
+// does not wait: watch it with `Poller.WatchWritable`, and once it is
+// writable `ConnectOutcome` tells whether the connection is up.
+fn ConnectInternet(where String) Result<i32, Error> {
+    var descriptor i32 = -1
+    const code = netConnectNative(where, &descriptor)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(descriptor)
+}
+
+// Tells how a connection started with `ConnectInternet` went.
+fn ConnectOutcome(descriptor i32) Result<void, Error> {
+    check(netOutcomeNative(descriptor))
+}
+
+fn addressOf(descriptor i32, which i32) Result<String, Error> {
+    var count u64 = 0
+    // SAFETY: `buffer` holds 80 bytes until it is released here.
+    unsafe {
+        const buffer = bufferNative(80)
+        const code = netAddressNative(descriptor, which, buffer, 80, &count)
+        if code != 0 {
+            releaseNative(buffer)
+            return .Err(errorFor(code))
+        }
+        const copied = bytes.CopyFromRaw(buffer, count)
+        releaseNative(buffer)
+        const value = copied else {
+            return .Err(.Other(5))
+        }
+        return .Ok(texts.Lossy(value))
+    }
+    .Err(.Invalid)
+}
+
+// Returns the address and port a socket is bound to, as `a.b.c.d:port`
+// or `[address]:port`. An IPv4 address seen through an IPv6 socket is
+// written as IPv4.
+fn LocalAddress(descriptor i32) Result<String, Error> {
+    addressOf(descriptor, 0)
+}
+
+// Returns the address and port of the other end of a connected socket,
+// written as `LocalAddress` writes.
+fn RemoteAddress(descriptor i32) Result<String, Error> {
+    addressOf(descriptor, 1)
+}
+
+// Lets a UDP socket send to broadcast addresses.
+fn AllowBroadcast(descriptor i32) Result<void, Error> {
+    check(netBroadcastNative(descriptor))
+}
+
+// Sends one datagram to a numeric `address:port` or `[address]:port`.
+fn SendTo(descriptor i32, where String, data bytes.Bytes) Result<void, Error> {
+    const size = data.Len() else {
+        return .Err(.Invalid)
+    }
+    if size > MaxRange() return .Err(.Invalid)
+    // SAFETY: `buffer` holds `size` bytes until it is released here.
+    unsafe {
+        const buffer = bufferNative(size)
+        const filled = data.CopyToRaw(buffer, size)
+        var code i32 = 22
+        match filled {
+            Ok: {
+                code = netSendToNative(descriptor, where, buffer, size)
+            }
+            Err(error): {}
+        }
+        releaseNative(buffer)
+        return check(code)
+    }
+    .Err(.Invalid)
+}
+
+// One datagram and the address it came from.
+struct Received {
+    // Holds what was sent.
+    Data own bytes.Bytes
+    // Holds the sender, written as `LocalAddress` writes, or nothing when
+    // it is not an Internet address.
+    From String
+}
+
+// Receives one datagram of at most limit bytes and its sender.
+fn ReceiveFrom(descriptor i32, limit u64) Result<Received, Error> {
+    if limit > MaxRange() return .Err(.Invalid)
+    var count u64 = 0
+    var fromCount u64 = 0
+    // SAFETY: `buffer` and `from` hold their sizes until released.
+    unsafe {
+        const buffer = bufferNative(limit)
+        const from = bufferNative(80)
+        const code = netReceiveFromNative(
+            descriptor,
+            buffer,
+            limit,
+            &count,
+            from,
+            80,
+            &fromCount
+        )
+        if code != 0 {
+            releaseNative(buffer)
+            releaseNative(from)
+            return .Err(errorFor(code))
+        }
+        const copied = bytes.CopyFromRaw(buffer, count)
+        releaseNative(buffer)
+        const value = copied else {
+            releaseNative(from)
+            return .Err(.Other(5))
+        }
+        const sender = bytes.CopyFromRaw(from, fromCount)
+        releaseNative(from)
+        const named = sender else {
+            return .Err(.Other(5))
+        }
+        return .Ok(Received { Data = value From = texts.Lossy(named) })
+    }
+    .Err(.Invalid)
+}
+
+// One address of a network interface that is up.
+struct InterfaceAddress {
+    // Holds the name of the interface, as `wlan0`.
+    Interface String
+    // Holds the address, without a port.
+    Address String
+    // Holds the length of the network prefix in bits.
+    Prefix u32
+}
+
+// Lists the IPv4 and IPv6 addresses of the network interfaces that are
+// up, in the order the kernel gives them.
+fn InterfaceAddresses() Result<own collections.Queue<InterfaceAddress>, Error> {
+    var count u64 = 0
+    var listing = ""
+    // SAFETY: `buffer` holds 65536 bytes until it is released here.
+    unsafe {
+        const buffer = bufferNative(65536)
+        const code = netInterfacesNative(buffer, 65536, &count)
+        if code != 0 {
+            releaseNative(buffer)
+            return .Err(errorFor(code))
+        }
+        const copied = bytes.CopyFromRaw(buffer, count)
+        releaseNative(buffer)
+        const value = copied else {
+            return .Err(.Other(5))
+        }
+        listing = texts.Lossy(value)
+    }
+    var out = collections.NewQueue<InterfaceAddress>()
+    const lines = texts.Lines(listing)
+    var index = 0
+    while index < lines.Len() {
+        const fields = texts.Split(lines.At(index), 9)
+        index += 1
+        if fields.Len() != 3 continue
+        out.Enqueue(InterfaceAddress {
+            Interface = text.Copy(fields.At(0))
+            Address = text.Copy(fields.At(1))
+            Prefix = prefixOf(fields.At(2))
+        })
+    }
+    .Ok(out)
+}
+
+fn prefixOf(value String) u32 {
+    var out u32 = 0
+    const size = text.ByteLen(value)
+    var index u64 = 0
+    while index < size {
+        const digit = text.ByteAt(value, index) else {
+            return out
+        }
+        if digit < 48 || digit > 57 return out
+        const small = u32.From(digit - 48) else {
+            return out
+        }
+        out = out * 10 + small
+        index += 1
+    }
+    out
+}
+
+// Bytes taken from a Unix socket and the descriptors sent along.
+struct Carried {
+    // Holds the bytes; none means the other end closed the socket.
+    Data own bytes.Bytes
+    // Holds the descriptors, in the order they came; the receiver owns
+    // and closes them.
+    Descriptors own collections.Queue<i32>
+}
+
+// Reads at most limit bytes from a Unix socket with every descriptor
+// that came along, at most 28 of them, as a stream of messages that each
+// carry descriptors needs.
+fn ReadWithDescriptors(descriptor i32, limit u64) Result<own Carried, Error> {
+    if limit > MaxRange() return .Err(.Invalid)
+    var count u64 = 0
+    var passedCount u64 = 0
+    var descriptors = collections.NewQueue<i32>()
+    // SAFETY: `buffer` and `held` hold their sizes until released.
+    unsafe {
+        const buffer = bufferNative(limit)
+        const held = bufferNative(112)
+        const code = netReceiveDescriptorsNative(
+            descriptor,
+            buffer,
+            limit,
+            &count,
+            held,
+            &passedCount
+        )
+        if code != 0 {
+            releaseNative(buffer)
+            releaseNative(held)
+            return .Err(errorFor(code))
+        }
+        const numbers = bytes.CopyFromRaw(held, passedCount * 4)
+        releaseNative(held)
+        const listed = numbers else {
+            releaseNative(buffer)
+            return .Err(.Other(5))
+        }
+        var index u64 = 0
+        while index < passedCount {
+            descriptors.Enqueue(descriptorAt(listed, index * 4))
+            index += 1
+        }
+        const copied = bytes.CopyFromRaw(buffer, count)
+        releaseNative(buffer)
+        const value = copied else {
+            return .Err(.Other(5))
+        }
+        return .Ok(own Carried { Data = value Descriptors = descriptors })
+    }
+    .Err(.Invalid)
+}
+
+fn descriptorAt(data bytes.Bytes, at u64) i32 {
+    var value u64 = 0
+    var index u64 = 0
+    while index < 4 {
+        const part = data.At(at + index) else {
+            return -1
+        }
+        value = value | (part << (index * 8))
+        index += 1
+    }
+    const small = i32.From(value) else {
+        return -1
+    }
+    small
+}

@@ -1,6 +1,6 @@
 format foundation.package/v1
 name linux
-version 0.1.33
+version 0.1.34
 language 1
 fcs strict
 source src
@@ -15,5 +15,6 @@ native_source native/tool.c target linux
 native_source native/uevent.c target linux
 native_source native/mounts.c target linux
 native_source native/root.c target linux
-foreign c linux-native 0.1.19 path native abi c/v1
+native_source native/net.c target linux
+foreign c linux-native 0.1.20 path native abi c/v1
 dependency texts ^0.1.8 registry foundation

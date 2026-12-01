@@ -587,12 +587,24 @@ int32_t linux_poller_watch_urgent(int32_t poller, int32_t descriptor,
     return epoll_ctl(poller, EPOLL_CTL_ADD, descriptor, &event) == 0 ? 0 : errno;
 }
 
+/* Changes a watched descriptor to also report when it can take writes,
+ * or to stop doing so. */
+int32_t linux_poller_writable(int32_t poller, int32_t descriptor,
+                              uint64_t token, int32_t on) {
+    struct epoll_event event;
+    memset(&event, 0, sizeof(event));
+    event.events = on != 0 ? EPOLLIN | EPOLLOUT : EPOLLIN;
+    event.data.u64 = token;
+    return epoll_ctl(poller, EPOLL_CTL_MOD, descriptor, &event) == 0 ? 0 : errno;
+}
+
 int32_t linux_poller_forget(int32_t poller, int32_t descriptor) {
     return epoll_ctl(poller, EPOLL_CTL_DEL, descriptor, NULL) == 0 ? 0 : errno;
 }
 
 /* Waits for one watched descriptor. `ready` is 0 when the time ran out, 1
- * when there is something to read and 2 when the other side went away. */
+ * when there is something to read, 2 when the other side went away and 3
+ * when it can take writes. */
 int32_t linux_poller_wait(int32_t poller, int64_t milliseconds,
                           uint64_t *token, int32_t *ready) {
     struct epoll_event event;
@@ -609,7 +621,14 @@ int32_t linux_poller_wait(int32_t poller, int64_t milliseconds,
     }
     if (count == 1) {
         *token = event.data.u64;
-        *ready = (event.events & (EPOLLIN | EPOLLPRI)) != 0 ? 1 : 2;
+        if ((event.events & (EPOLLIN | EPOLLPRI)) != 0) {
+            *ready = 1;
+        } else if ((event.events & (EPOLLERR | EPOLLHUP)) == 0 &&
+                   (event.events & EPOLLOUT) != 0) {
+            *ready = 3;
+        } else {
+            *ready = 2;
+        }
     }
     return 0;
 }

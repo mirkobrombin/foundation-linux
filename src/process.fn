@@ -49,6 +49,13 @@ extern c fn pollerWatchUrgentNative(
     token u64
 ) i32 as linux_poller_watch_urgent
 
+extern c fn pollerWritableNative(
+    poller i32,
+    descriptor i32,
+    token u64,
+    on i32
+) i32 as linux_poller_writable
+
 extern c fn pollerForgetNative(
     poller i32,
     descriptor i32
@@ -340,6 +347,9 @@ struct Ready {
     TimedOut bool
     // Tells that the other side went away and nothing is left to read.
     Closed bool
+    // Tells that the descriptor can take writes, when it was watched for
+    // that with `Poller.WatchWritable`.
+    Writable bool
 }
 
 // Watches descriptors and tells which one has something to read. It is
@@ -356,6 +366,22 @@ struct Poller {
     // data, as a memory pressure trigger raises.
     fn WatchUrgent(self, descriptor i32, token u64) Result<void, Error> {
         check(pollerWatchUrgentNative(self.descriptor, descriptor, token))
+    }
+
+    // Has a watched descriptor also come back with `Ready.Writable` when
+    // it can take writes, or stop doing so. Writes are reported only
+    // while nothing waits to be read on it.
+    fn WatchWritable(
+        self,
+        descriptor i32,
+        token u64,
+        on bool
+    ) Result<void, Error> {
+        var flag i32 = 0
+        if on {
+            flag = 1
+        }
+        check(pollerWritableNative(self.descriptor, descriptor, token, flag))
     }
 
     // Stops watching a descriptor. Do it before closing the descriptor.
@@ -377,7 +403,12 @@ struct Poller {
             &ready
         )
         if code != 0 return .Err(errorFor(code))
-        .Ok(Ready { Token = token TimedOut = ready == 0 Closed = ready == 2 })
+        .Ok(Ready {
+            Token = token
+            TimedOut = ready == 0
+            Closed = ready == 2
+            Writable = ready == 3
+        })
     }
 
     fn drop(&self) void {
