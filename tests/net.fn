@@ -284,3 +284,25 @@ test "every descriptor sent along a message is taken" {
     CloseDescriptor(client)
     CloseDescriptor(listener)
 }
+
+test "a socket pair carries bytes and a descriptor both ways" {
+    const ends = SocketPair() else {
+        panic("cannot create a socket pair")
+    }
+    const pipe = Pipe() else {
+        panic("cannot create a pipe")
+    }
+    const data = bytes.FromText("ab")
+    const sent = WriteWithDescriptor(ends.First, data, pipe.Writer) else {
+        panic("cannot write")
+    }
+    expect(sent == 2)
+    const carried = ReadWithDescriptors(ends.Second, 16) else {
+        panic("nothing arrived")
+    }
+    expect(texts.Lossy(carried.Data) == "ab" && carried.Descriptors.Len() == 1)
+    CloseDescriptor(ends.First)
+    CloseDescriptor(ends.Second)
+    CloseDescriptor(pipe.Reader)
+    CloseDescriptor(pipe.Writer)
+}

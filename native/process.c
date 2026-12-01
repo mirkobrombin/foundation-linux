@@ -691,6 +691,16 @@ int32_t linux_descriptor_pipe(int32_t *reader, int32_t *writer) {
     return 0;
 }
 
+int32_t linux_descriptor_socket_pair(int32_t *first, int32_t *second) {
+    int ends[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, ends) != 0) {
+        return errno;
+    }
+    *first = ends[0];
+    *second = ends[1];
+    return 0;
+}
+
 /* Opens a path as a descriptor. `access` is 0 to read, 1 to append creating
  * the file, 2 to read and write, 3 for a directory, 4 to write what is
  * already there, 5 to write a file emptied or created first. */

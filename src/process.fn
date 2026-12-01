@@ -86,6 +86,11 @@ extern c fn descriptorPipeNative(
     &writer i32
 ) i32 as linux_descriptor_pipe
 
+extern c fn descriptorSocketPairNative(
+    &first i32,
+    &second i32
+) i32 as linux_descriptor_socket_pair
+
 extern c fn descriptorOpenNative(
     path String,
     access i32,
@@ -471,6 +476,25 @@ fn Pipe() Result<PipeEnds, Error> {
     const code = descriptorPipeNative(&reader, &writer)
     if code != 0 return .Err(errorFor(code))
     .Ok(PipeEnds { Reader = reader Writer = writer })
+}
+
+// The two ends of a connected pair of Unix stream sockets: what is
+// written to one is read from the other, descriptors included.
+struct SocketEnds {
+    // Holds one end.
+    First i32
+    // Holds the other end.
+    Second i32
+}
+
+// Creates a connected pair of Unix stream sockets, as a test stands in
+// for a server with.
+fn SocketPair() Result<SocketEnds, Error> {
+    var first i32 = -1
+    var second i32 = -1
+    const code = descriptorSocketPairNative(&first, &second)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(SocketEnds { First = first Second = second })
 }
 
 fn openDescriptor(path String, access i32) Result<i32, Error> {
