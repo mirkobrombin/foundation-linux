@@ -1,0 +1,183 @@
+package linux
+
+import std.bytes
+
+extern c fn fscryptAddKeyNative(
+    path String,
+    key *u8,
+    size u64,
+    identifier *u8
+) i32 as linux_fscrypt_add_key
+
+extern c fn fscryptRemoveKeyNative(
+    path String,
+    identifier *u8
+) i32 as linux_fscrypt_remove_key
+
+extern c fn fscryptSetPolicyNative(
+    path String,
+    identifier *u8
+) i32 as linux_fscrypt_set_policy
+
+extern c fn mountMappedNative(
+    source String,
+    target String,
+    insideUser u32,
+    insideGroup u32,
+    user u32,
+    group u32,
+    &step i32
+) i32 as linux_mount_mapped
+
+// Adds a raw fscrypt key, at most 64 bytes, to the file system holding a
+// directory, and returns its 16-byte identifier. The error is the errno
+// value; `ErrorText` words it.
+fn AddEncryptionKey(
+    directory String,
+    key bytes.Bytes
+) Result<own bytes.Bytes, i32> {
+    const size = key.Len() else {
+        return .Err(22)
+    }
+    if size > 64 return .Err(22)
+    // The native side wipes the key bytes before it returns.
+    // SAFETY: both buffers live until they are released here.
+    unsafe {
+        const raw = bufferNative(64)
+        const identifier = bufferNative(16)
+        const filled = key.CopyToRaw(raw, size)
+        var code i32 = 22
+        match filled {
+            Ok: {
+                code = fscryptAddKeyNative(directory, raw, size, identifier)
+            }
+            Err(error): {}
+        }
+        const read = bytes.CopyFromRaw(identifier, 16)
+        releaseNative(raw)
+        releaseNative(identifier)
+        match read {
+            Ok(value): {
+                if code != 0 return .Err(code)
+                return .Ok(value)
+            }
+            Err(error): {
+                if code != 0 return .Err(code)
+                return .Err(12)
+            }
+        }
+    }
+    .Err(22)
+}
+
+fn identifierFits(identifier bytes.Bytes) bool {
+    const size = identifier.Len() else {
+        return false
+    }
+    size == 16
+}
+
+// Removes the fscrypt key with a 16-byte identifier from the file system
+// holding a directory. The error is the errno value.
+fn RemoveEncryptionKey(
+    directory String,
+    identifier bytes.Bytes
+) Result<void, i32> {
+    if !identifierFits(identifier) return .Err(22)
+    // SAFETY: `buffer` holds 16 bytes until it is released here.
+    unsafe {
+        const buffer = bufferNative(16)
+        var code i32 = 22
+        match identifier.CopyToRaw(buffer, 16) {
+            Ok: {
+                code = fscryptRemoveKeyNative(directory, buffer)
+            }
+            Err(error): {}
+        }
+        releaseNative(buffer)
+        if code != 0 return .Err(code)
+        return .Ok
+    }
+    .Err(22)
+}
+
+// Sets a version 2 fscrypt policy on an empty directory: AES-256-XTS for
+// contents, AES-256-CTS for names, names padded to 16 bytes, with the key
+// with a 16-byte identifier. The error is the errno value.
+fn SetEncryptionPolicy(
+    directory String,
+    identifier bytes.Bytes
+) Result<void, i32> {
+    if !identifierFits(identifier) return .Err(22)
+    // SAFETY: `buffer` holds 16 bytes until it is released here.
+    unsafe {
+        const buffer = bufferNative(16)
+        var code i32 = 22
+        match identifier.CopyToRaw(buffer, 16) {
+            Ok: {
+                code = fscryptSetPolicyNative(directory, buffer)
+            }
+            Err(error): {}
+        }
+        releaseNative(buffer)
+        if code != 0 return .Err(code)
+        return .Ok
+    }
+    .Err(22)
+}
+
+// Tells which stage of a mapped mount failed.
+enum MountStep {
+    // Making the user namespace that carries the mapping.
+    Namespace
+    // Opening that namespace.
+    OpenNamespace
+    // Cloning the source tree with open_tree.
+    OpenTree
+    // Setting the mapping with mount_setattr.
+    Idmap
+    // Moving the clone onto the target with move_mount.
+    Move
+}
+
+// Says why a mapped mount failed: the stage and the errno value.
+struct MountFailure {
+    // Tells the stage.
+    Step MountStep
+    // Holds the errno value; `ErrorText` words it.
+    Code i32
+}
+
+fn stepOf(step i32) MountStep {
+    if step == 1 return .OpenNamespace
+    if step == 2 return .OpenTree
+    if step == 3 return .Idmap
+    if step == 4 return .Move
+    .Namespace
+}
+
+// Mounts a tree again at a target, not set-user-ID and without devices,
+// with its owners mapped: what belongs to insideUser and insideGroup at
+// the source belongs to user and group at the target. A child process
+// holds the user namespace of the mapping for the time of the call.
+fn MountMapped(
+    source String,
+    target String,
+    insideUser u32,
+    insideGroup u32,
+    user u32,
+    group u32
+) Result<void, MountFailure> {
+    var step i32 = 0
+    const code = mountMappedNative(
+        source,
+        target,
+        insideUser,
+        insideGroup,
+        user,
+        group,
+        &step
+    )
+    if code == 0 return .Ok
+    .Err(MountFailure { Step = stepOf(step) Code = code })
+}

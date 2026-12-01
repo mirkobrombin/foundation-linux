@@ -1,0 +1,53 @@
+package linux
+
+import std.bytes
+
+fn sixteen() own bytes.Bytes {
+    bytes.FromText("0123456789abcdef")
+}
+
+fn codeOf(result Result<void, i32>) i32 {
+    match result {
+        Ok: 0
+        Err(code): code
+    }
+}
+
+test "fscrypt calls refuse bad shapes and missing directories" {
+    const missing = "/nonexistent-fscrypt-directory"
+    const short = bytes.FromText("short")
+    expect(codeOf(SetEncryptionPolicy(scratch(), short)) == 22)
+    expect(codeOf(RemoveEncryptionKey(scratch(), short)) == 22)
+    expect(codeOf(SetEncryptionPolicy(missing, sixteen())) == 2)
+    expect(codeOf(RemoveEncryptionKey(missing, sixteen())) == 2)
+    var long = ""
+    var index = 0
+    while index < 65 {
+        long += "k"
+        index += 1
+    }
+    match AddEncryptionKey(scratch(), bytes.FromText(long)) {
+        Ok(identifier): expect(false)
+        Err(code): expect(code == 22)
+    }
+    match AddEncryptionKey(missing, sixteen()) {
+        Ok(identifier): expect(false)
+        Err(code): expect(code == 2)
+    }
+}
+
+test "a mapped mount of a missing tree fails at open_tree" {
+    const made = MountMapped("/nonexistent-tree", scratch(), 0, 0, 0, 0)
+    match made {
+        Ok: expect(false)
+        Err(failure): {
+            const opened = match failure.Step {
+                OpenTree: true
+                Namespace: true
+                _: false
+            }
+            expect(opened)
+            expect(failure.Code != 0)
+        }
+    }
+}

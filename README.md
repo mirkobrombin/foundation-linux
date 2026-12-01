@@ -7,7 +7,8 @@ Linux has.
 | Area | Functions |
 | --- | --- |
 | Signals | `HoldTermination`, `WaitTermination`, `RequestTermination`, `WatchSignals`, `NextSignal` |
-| Mounts | `Mount`, `Unmount`, `ChangeRoot`, and the mount flag functions |
+| Mounts | `Mount`, `Unmount`, `ChangeRoot`, `MountMapped` (idmapped mounts), and the mount flag functions |
+| Encryption | `AddEncryptionKey`, `RemoveEncryptionKey`, `SetEncryptionPolicy` (fscrypt v2 policies) |
 | Devices | `Open`, `File.Control`, `MakeCharacterDevice`, `MakeBlockDevice`, `NVMeHealthLog` |
 | Files | `ReadRange`, `WriteRange`, `WriteWhole`, `HardLink`, `SymbolicLink`, `ReadLink`, `ResolvePath`, `SyncPath`, `Status`, `SameFile`, `MakeDirectory`, `Rename`, `RemovePath`, `OpenToInspect`, `CreateNew`, `DescriptorStatus`, `ModifiedTime`, `ChangeOwner`, `ChangeLinkOwner`, `Owner`, `FreeSpace` |
 | Processes | `Start`, `Reap`, `WaitFor`, `Signal`, `End`, `Alive`, `ProcessGroup`, `AdoptOrphans`, `Execute`, `RunAttached`, `RunFed`, `Process`, `User`, `Pause` |
