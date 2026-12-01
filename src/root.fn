@@ -1,5 +1,7 @@
 package linux
 
+import std.text
+
 extern c fn rootOpenNative(path String, &descriptor i32) i32 as linux_root_open
 
 extern c fn rootOpenFileNative(
@@ -281,10 +283,124 @@ struct Root {
         .Ok(names)
     }
 
+    // Reports whether a name beneath the root leads to a directory,
+    // following links that stay beneath it.
+    fn IsDirectory(self, name String) bool {
+        const flags = ReadOnlyFlag() | DirectoryFlag()
+        const descriptor = self.Open(name, flags, 0) else {
+            return false
+        }
+        CloseDescriptor(descriptor)
+        true
+    }
+
+    // Makes a directory beneath the root and every missing one above it,
+    // each with the same mode, as Go's Root.MkdirAll does; a directory
+    // that is already there is fine.
+    fn MakeAll(self, name String, mode u32) Result<void, Error> {
+        if name == "." || name == "" || name == "/" return .Ok
+        const flags = ReadOnlyFlag() | DirectoryFlag()
+        match self.Open(name, flags, 0) {
+            Ok(descriptor): {
+                CloseDescriptor(descriptor)
+                return .Ok
+            }
+            Err(error): {
+                if ErrorNumber(error) != 2 return .Err(error)
+            }
+        }
+        self.MakeAll(parentName(name), mode) else error {
+            return .Err(error)
+        }
+        match self.MakeDirectory(name, mode) {
+            Ok: .Ok
+            Err(error): {
+                if self.IsDirectory(name) return .Ok
+                .Err(error)
+            }
+        }
+    }
+
+    // Removes a name beneath the root and, when it is a directory,
+    // everything in it, without following links, as Go's Root.RemoveAll
+    // does; a name that is not there is fine.
+    fn RemoveAll(self, name String) Result<void, Error> {
+        if name == "." || name == "" return .Err(.Invalid)
+        self.Remove(name) else error {
+            const number = ErrorNumber(error)
+            if number == 2 return .Ok
+            const found = self.Status(name) else {
+                return .Err(error)
+            }
+            if !found.IsDirectory() return .Err(error)
+            return self.removeTree(name)
+        }
+        .Ok
+    }
+
+    fn removeTree(self, name String) Result<void, Error> {
+        const listed = self.List(name) else error {
+            if ErrorNumber(error) == 2 return .Ok
+            return .Err(error)
+        }
+        var start u64 = 0
+        var index u64 = 0
+        const size = text.ByteLen(listed)
+        while index < size {
+            const code = text.ByteAt(listed, index) else {
+                return .Err(.Invalid)
+            }
+            if code == 0 {
+                const child = text.Slice(listed, start, index) else {
+                    return .Err(.Invalid)
+                }
+                self.RemoveAll(name + "/" + child) else error {
+                    return .Err(error)
+                }
+                start = index + 1
+            }
+            index += 1
+        }
+        match self.Remove(name) {
+            Ok: .Ok
+            Err(error): {
+                if ErrorNumber(error) == 2 return .Ok
+                .Err(error)
+            }
+        }
+    }
+
     // Closes the root.
     fn Close(self) void {
         CloseDescriptor(self.Descriptor)
     }
+}
+
+// Returns all but the last component of a slash-separated name, or "."
+// when it has only one.
+fn parentName(name String) String {
+    var end = text.ByteLen(name)
+    while end > 1 && byteOf(name, end - 1) == 47 {
+        end -= 1
+    }
+    while end > 0 && byteOf(name, end - 1) != 47 {
+        end -= 1
+    }
+    while end > 1 && byteOf(name, end - 1) == 47 {
+        end -= 1
+    }
+    if end == 0 return "."
+    const parent = text.Slice(name, 0, end) else {
+        return "."
+    }
+    parent
+}
+
+fn byteOf(value String, index u64) u64 {
+    const code = text.ByteAt(value, index) else {
+        return 0
+    }
+    code
 }
 
 // Opens a directory as a Root.

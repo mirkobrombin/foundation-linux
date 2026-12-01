@@ -148,3 +148,31 @@ test "a file can be opened with flags and locked" {
     }
     expect((facts.Mode & 511) == 384 || (facts.Mode & 511) == 256)
 }
+
+test "a root makes and removes whole trees" {
+    const place = rootPlace("trees")
+    const root = OpenRoot(place) else {
+        panic("cannot open the root")
+    }
+    must(root.MakeAll("a/b/c", 448), "make all")
+    must(root.MakeAll("a/b/c", 448), "make all again")
+    putIn(root, "a/b/c/file", "x")
+    must(root.SymbolicLink("/etc", "a/b/out"), "symlink")
+    match root.MakeAll("a/b/c/file/d", 448) {
+        Ok: expect(false)
+        Err(error): expect(ErrorNumber(error) == 20)
+    }
+    must(root.RemoveAll("a"), "remove all")
+    must(root.RemoveAll("a"), "remove all again")
+    const left = root.List(".") else {
+        panic("list")
+    }
+    expect(left == "")
+    match root.RemoveAll(".") {
+        Ok: expect(false)
+        Err(error): expect(ErrorNumber(error) == 22)
+    }
+    expect(parentName("a/b//c") == "a/b" && parentName("a") == ".")
+    expect(parentName("/a") == "/")
+    root.Close()
+}
