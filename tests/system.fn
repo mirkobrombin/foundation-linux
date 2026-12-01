@@ -546,3 +546,33 @@ test "a watch on device events opens and has nothing waiting" {
         }
     }
 }
+
+test "the processors counted are those the machine lists, or fewer" {
+    const listed = fs.ReadTextSync("/proc/cpuinfo", 4194304) else {
+        panic("cannot read the processors")
+    }
+    var count u64 = 0
+    if text.StartsWith(listed, "processor") {
+        count += 1
+    }
+    var rest = listed
+    var looking = true
+    while looking {
+        match text.Find(rest, "\nprocessor") {
+            Some(at): {
+                count += 1
+                const size = text.ByteLen(rest)
+                const after = text.Slice(rest, at + 10, size) else {
+                    panic("cannot cut")
+                }
+                rest = after
+            }
+            None: {
+                looking = false
+            }
+        }
+    }
+    const counted = Processors()
+    expect(counted >= 1)
+    expect(count == 0 || counted <= count)
+}

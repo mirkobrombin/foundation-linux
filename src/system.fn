@@ -14,6 +14,8 @@ extern c fn unmountNative(target String, flags i32) i32 as linux_unmount
 
 extern c fn syncNative() void as linux_sync
 
+extern c fn processorsNative() u64 as linux_processors
+
 extern c fn rebootNative(command u32) i32 as linux_reboot
 
 extern c fn makeNodeNative(
@@ -421,6 +423,12 @@ fn ClockMicroseconds() u64 {
 // this program runs.
 fn ReloadZone() void {
     reloadZoneNative()
+}
+
+// Counts the processors this program may run on, as Go's `runtime.NumCPU`
+// does: at least one.
+fn Processors() u64 {
+    processorsNative()
 }
 
 // Returns the hardware name of the machine, as `uname -m` prints it.

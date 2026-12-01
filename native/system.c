@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <sched.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -675,6 +676,17 @@ fdn_string linux_machine(void) {
         return fdn_string_static("", 0);
     }
     return linux_owned_text(name.machine, strlen(name.machine));
+}
+
+/* Counts the processors this process may run on, at least one. */
+uint64_t linux_processors(void) {
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    if (sched_getaffinity(0, sizeof(set), &set) != 0) {
+        return 1;
+    }
+    const int count = CPU_COUNT(&set);
+    return count > 0 ? (uint64_t)count : 1;
 }
 
 /* Returns the tail of the kernel log, at most limit bytes, as ASCII. */
