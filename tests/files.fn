@@ -141,6 +141,10 @@ test "an unnamed datagram socket reaches a peer that only listens" {
         panic("not text")
     }
     expect(content == "hello")
+    expect(socket.Descriptor() > 2)
+    DoNotWait(socket.Descriptor()) else {
+        panic("the descriptor is not open")
+    }
     CloseDescriptor(listener)
     fs.RemoveTree(dir, 16, 16) else {
         panic("cannot remove the directory")

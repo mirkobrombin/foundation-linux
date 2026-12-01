@@ -47,6 +47,12 @@ struct Socket {
     kind i32
     interfaceIndex i32
 
+    // Returns the descriptor, to watch with a poller; the socket still
+    // owns it.
+    fn Descriptor(self) i32 {
+        self.descriptor
+    }
+
     // Sends one datagram: to the peer of a Unix socket, to the kernel on a
     // route socket, to every station of the interface on a packet socket.
     fn Send(self, data bytes.Bytes) Result<void, Error> {
