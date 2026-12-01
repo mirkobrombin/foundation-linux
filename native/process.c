@@ -746,6 +746,14 @@ int32_t linux_descriptor_unblock(int32_t descriptor) {
     return 0;
 }
 
+int32_t linux_descriptor_block(int32_t descriptor) {
+    const int flags = fcntl(descriptor, F_GETFL);
+    if (flags < 0 || fcntl(descriptor, F_SETFL, flags & ~O_NONBLOCK) != 0) {
+        return errno;
+    }
+    return 0;
+}
+
 /* Reads what is there, at most limit bytes. A count of zero with no error
  * is the end of the stream. */
 int32_t linux_descriptor_read(int32_t descriptor, uint8_t *data,

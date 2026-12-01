@@ -371,3 +371,31 @@ test "every byte is written, and a full pipe that may not wait is an error" {
     CloseDescriptor(ends.Reader)
     CloseDescriptor(ends.Writer)
 }
+
+test "a descriptor made to wait again blocks until the reader takes" {
+    const ends = Pipe() else {
+        panic("cannot create a pipe")
+    }
+    DoNotWait(ends.Reader) else {
+        panic("cannot stop waiting")
+    }
+    match ReadSome(ends.Reader, 16) {
+        Ok(found): panic("an empty pipe gave bytes")
+        Err(error): expect(NothingYet(error))
+    }
+    DoWait(ends.Reader) else {
+        panic("cannot wait again")
+    }
+    WriteAll(ends.Writer, bytes.FromText("hi")) else {
+        panic("cannot write")
+    }
+    const back = ReadSome(ends.Reader, 16) else {
+        panic("cannot read")
+    }
+    const got = back.Len() else {
+        panic("cannot measure")
+    }
+    expect(got == 2)
+    CloseDescriptor(ends.Reader)
+    CloseDescriptor(ends.Writer)
+}

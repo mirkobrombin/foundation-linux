@@ -101,6 +101,10 @@ extern c fn descriptorUnblockNative(
     descriptor i32
 ) i32 as linux_descriptor_unblock
 
+extern c fn descriptorBlockNative(
+    descriptor i32
+) i32 as linux_descriptor_block
+
 extern c fn descriptorReadNative(
     descriptor i32,
     data *u8,
@@ -546,6 +550,12 @@ fn OpenToReplace(path String) Result<i32, Error> {
 // Makes reads of a descriptor return at once when nothing is there.
 fn DoNotWait(descriptor i32) Result<void, Error> {
     check(descriptorUnblockNative(descriptor))
+}
+
+// Makes reads and writes of a descriptor wait again, undoing
+// `DoNotWait`.
+fn DoWait(descriptor i32) Result<void, Error> {
+    check(descriptorBlockNative(descriptor))
 }
 
 // Reports whether an error means that nothing is there to read yet.
