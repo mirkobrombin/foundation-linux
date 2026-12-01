@@ -1,0 +1,72 @@
+package linux
+
+import std.text
+
+fn lineTool(script String) Tool {
+    NewTool("sh", "sh\0-c\0" + script + "\0")
+}
+
+test "a tool's output comes line by line and its errors are kept" {
+    const script = "printf 'one\\ntwo\\r\\n'; printf 'bad' >&2; " +
+        "printf 'three'; exit 3"
+    const started = StartToolLines(lineTool(script)) else error {
+        panic("start")
+    }
+    var lines = started
+    expect(nextLine(&lines) == "one")
+    expect(nextLine(&lines) == "two")
+    expect(nextLine(&lines) == "three")
+    match lines.Next() {
+        Some(extra): expect(false)
+        None: {}
+    }
+    const ended = lines.Finish() else error {
+        panic("finish")
+    }
+    expect(ended.ExitCode == 3 && ended.Errors == "bad" && !ended.Succeeded())
+}
+
+test "a tool that prints much on both streams does not stall" {
+    const script = "i=0; while [ $i -lt 3000 ]; do echo line $i; " +
+        "echo err $i >&2; i=$((i+1)); done"
+    const started = StartToolLines(lineTool(script)) else error {
+        panic("start")
+    }
+    var lines = started
+    var count = 0
+    var more = true
+    while more {
+        match lines.Next() {
+            Some(line): {
+                count += 1
+            }
+            None: {
+                more = false
+            }
+        }
+    }
+    expect(count == 3000)
+    const ended = lines.Finish() else error {
+        panic("finish")
+    }
+    expect(ended.Succeeded() && text.StartsWith(ended.Errors, "err 0\nerr 1\n"))
+}
+
+test "a tool that is not there is refused" {
+    match StartToolLines(NewTool("no-such-tool-here", "no-such-tool-here\0")) {
+        Ok(lines): expect(false)
+        Err(error): {
+            match error {
+                NotFound: {}
+                _: expect(false)
+            }
+        }
+    }
+}
+
+fn nextLine(&lines ToolLines) String {
+    match lines.Next() {
+        Some(line): line
+        None: "<none>"
+    }
+}

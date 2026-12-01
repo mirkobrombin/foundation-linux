@@ -1,0 +1,306 @@
+package linux
+
+import std.bytes
+import std.text
+
+// A running tool whose standard output is taken line by line while it
+// runs, as Go's bufio.Scanner over a command's stdout pipe does, with its
+// standard error kept for when it ends.
+struct ToolLines {
+    process i32
+    output i32
+    errors i32
+    poller own Poller
+    line own bytes.Builder
+    lines String
+    count u64
+    kept String
+    limit u64
+
+    fn closeOutput(&self) void {
+        if self.output < 0 return
+        // A descriptor that was not watched needs nothing.
+        discard self.poller.Forget(self.output)
+        descriptorCloseNative(self.output)
+        self.output = -1
+    }
+
+    fn closeErrors(&self) void {
+        if self.errors < 0 return
+        // A descriptor that was not watched needs nothing.
+        discard self.poller.Forget(self.errors)
+        descriptorCloseNative(self.errors)
+        self.errors = -1
+    }
+
+    fn keepErrors(&self) void {
+        while self.errors >= 0 {
+            const part = ReadSome(self.errors, 65536) else error {
+                if NothingYet(error) return
+                self.closeErrors()
+                return
+            }
+            const size = part.Len() else {
+                self.closeErrors()
+                return
+            }
+            if size == 0 {
+                self.closeErrors()
+                return
+            }
+            if text.ByteLen(self.kept) < self.limit {
+                self.kept += lossyText(part)
+            }
+        }
+    }
+
+    fn endLine(&self) void {
+        const finished = self.line.Finish() else {
+            self.lines += "\n"
+            return
+        }
+        var line = lossyText(finished)
+        const size = text.ByteLen(line)
+        if size > 0 {
+            const last = text.ByteAt(line, size - 1) else {
+                return
+            }
+            if last == 13 {
+                const cut = text.Slice(line, 0, size - 1) else {
+                    return
+                }
+                line = cut
+            }
+        }
+        self.lines += line + "\n"
+        self.count += 1
+        const fresh = bytes.NewBuilder(MaxRange()) else {
+            return
+        }
+        self.line = fresh
+    }
+
+    fn takeOutput(&self) void {
+        while self.output >= 0 {
+            const part = ReadSome(self.output, 65536) else error {
+                if NothingYet(error) return
+                self.closeOutput()
+                return
+            }
+            const size = part.Len() else {
+                self.closeOutput()
+                return
+            }
+            if size == 0 {
+                const pending = self.line.Len() else {
+                    self.closeOutput()
+                    return
+                }
+                if pending > 0 {
+                    self.endLine()
+                }
+                self.closeOutput()
+                return
+            }
+            var index u64 = 0
+            while index < size {
+                const value = part.At(index) else {
+                    return
+                }
+                index += 1
+                if value == 10 {
+                    self.endLine()
+                    continue
+                }
+                // The builder takes any length.
+                discard self.line.WriteByte(value)
+            }
+            if self.count > 0 return
+        }
+    }
+
+    fn firstLine(&self) Option<String> {
+        if self.count == 0 return .None
+        const size = text.ByteLen(self.lines)
+        var index u64 = 0
+        while index < size {
+            const value = text.ByteAt(self.lines, index) else {
+                return .None
+            }
+            if value == 10 {
+                const line = text.Slice(self.lines, 0, index) else {
+                    return .None
+                }
+                const rest = text.Slice(self.lines, index + 1, size) else {
+                    return .None
+                }
+                self.lines = rest
+                self.count -= 1
+                return .Some(line)
+            }
+            index += 1
+        }
+        .None
+    }
+
+    // Waits for the next line the tool prints, without its line ending;
+    // nothing once its output is closed and every line was taken.
+    fn Next(&self) Option<String> {
+        while true {
+            match self.firstLine() {
+                Some(line): {
+                    return .Some(line)
+                }
+                None: {}
+            }
+            if self.output < 0 return .None
+            const ready = self.poller.Wait(-1) else {
+                self.closeOutput()
+                return .None
+            }
+            if ready.Token == 2 {
+                self.keepErrors()
+                continue
+            }
+            self.takeOutput()
+        }
+        .None
+    }
+
+    // Drops what is left of the output, waits for the tool to end and
+    // tells how it ended, with its standard error in `Errors`.
+    fn Finish(&self) Result<ToolEnd, Error> {
+        while self.output >= 0 {
+            discard self.Next()
+        }
+        while self.errors >= 0 {
+            const ready = self.poller.Wait(-1) else {
+                self.closeErrors()
+                break
+            }
+            self.keepErrors()
+        }
+        const ended = WaitFor(self.process) else error {
+            return .Err(error)
+        }
+        var code = ended.Code
+        if ended.Signal != 0 {
+            code = 128 + ended.Signal
+        }
+        .Ok(ToolEnd {
+            ExitCode = code
+            Output = ""
+            Errors = text.Copy(self.kept)
+            TimedOut = false
+            Signal = ended.Signal
+        })
+    }
+}
+
+fn lossyText(data bytes.Bytes) String {
+    const value = data.Text() else {
+        return replaceInvalid(data)
+    }
+    value
+}
+
+fn replaceInvalid(data bytes.Bytes) String {
+    const size = data.Len() else {
+        return ""
+    }
+    const made = bytes.NewBuilder(size) else {
+        return ""
+    }
+    var builder = made
+    var index u64 = 0
+    while index < size {
+        const value = data.At(index) else {
+            return ""
+        }
+        index += 1
+        var kept = value
+        if value >= 128 {
+            kept = 63
+        }
+        // The builder was made for exactly `size` bytes.
+        discard builder.WriteByte(kept)
+    }
+    const finished = builder.Finish() else {
+        return ""
+    }
+    const value = finished.Text() else {
+        return ""
+    }
+    value
+}
+
+fn closeBoth(ends PipeEnds) void {
+    descriptorCloseNative(ends.Reader)
+    descriptorCloseNative(ends.Writer)
+}
+
+// Starts a tool so that its output can be taken line by line with
+// `ToolLines.Next`. The tool reads nothing; `Input`, `Timeout` and
+// `Split` are not used, and `Limit` bounds the standard error kept.
+fn StartToolLines(tool Tool) Result<own ToolLines, Error> {
+    const path = FindProgram(tool.Program)
+    if path == "" return .Err(.NotFound)
+    const output = Pipe() else error {
+        return .Err(error)
+    }
+    const errors = Pipe() else error {
+        closeBoth(output)
+        return .Err(error)
+    }
+    var program = NewProgram(path, tool.Arguments)
+    program.Environment = text.Copy(tool.Environment)
+    if tool.Environment == "" {
+        program.Environment = Environment()
+    }
+    program.Output = output.Writer
+    program.Error = errors.Writer
+    const started = Start(program)
+    descriptorCloseNative(output.Writer)
+    descriptorCloseNative(errors.Writer)
+    const process = started else error {
+        descriptorCloseNative(output.Reader)
+        descriptorCloseNative(errors.Reader)
+        return .Err(error)
+    }
+    const poller = NewPoller() else error {
+        descriptorCloseNative(output.Reader)
+        descriptorCloseNative(errors.Reader)
+        // The tool is collected only so it leaves no zombie; the error
+        // that stopped the start is the one worth reporting.
+        discard WaitFor(process)
+        return .Err(error)
+    }
+    const line = bytes.NewBuilder(MaxRange()) else {
+        descriptorCloseNative(output.Reader)
+        descriptorCloseNative(errors.Reader)
+        // The tool is collected only so it leaves no zombie; the error
+        // that stopped the start is the one worth reporting.
+        discard WaitFor(process)
+        return .Err(.Invalid)
+    }
+    var lines = own ToolLines {
+        process = process
+        output = output.Reader
+        errors = errors.Reader
+        poller = poller
+        line = line
+        lines = ""
+        count = 0
+        kept = ""
+        limit = tool.Limit
+    }
+    // A pipe always accepts reads that do not wait.
+    discard DoNotWait(lines.output)
+    // A pipe always accepts reads that do not wait.
+    discard DoNotWait(lines.errors)
+    // A pipe always can be watched.
+    discard lines.poller.Watch(lines.output, 1)
+    // A pipe always can be watched.
+    discard lines.poller.Watch(lines.errors, 2)
+    .Ok(lines)
+}
