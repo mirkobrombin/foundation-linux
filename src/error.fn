@@ -1,6 +1,7 @@
 package linux
 
 import std.format
+import std.text
 
 // Tells why the kernel refused an operation.
 enum Error {
@@ -48,9 +49,109 @@ fn Describe(error Error) String {
         Invalid: "invalid argument"
         NoDevice: "no such device"
         NoMedium: "no medium found"
-        Other(code): "errno " + format.I32(code)
+        Other(code): errnoText(code)
     }
 }
+
+// Says what an errno value means, in the words Go uses, or "errno N"
+// for a value Go does not name.
+fn errnoText(code i32) String {
+    const named = errnoName(code)
+    if named != "" return named
+    "errno " + format.I32(code)
+}
+
+fn errnoName(code i32) String {
+    if code == 133 && Machine() == "aarch64" {
+        return "memory page has hardware error"
+    }
+    if code <= 0 return ""
+    const wanted = u64.From(code) else {
+        return ""
+    }
+    const table = errnoTexts()
+    const size = text.ByteLen(table)
+    var line u64 = 0
+    var start u64 = 0
+    var index u64 = 0
+    while index < size {
+        const symbol = text.ByteAt(table, index) else {
+            return ""
+        }
+        if symbol == 10 {
+            if line == wanted return lineOf(table, start, index)
+            line += 1
+            start = index + 1
+        }
+        index += 1
+    }
+    if line == wanted return lineOf(table, start, size)
+    ""
+}
+
+fn lineOf(table String, start u64, end u64) String {
+    const found = text.Slice(table, start, end) else {
+        return ""
+    }
+    found
+}
+
+// Holds the texts Go gives errno values on Linux, one line per value
+// from 0, an empty line for a value it does not name.
+fn errnoTexts() String {
+    "\noperation not permitted\nno such file or directory\nno such pr" +
+        "ocess\ninterrupted system call\ninput/output error\nno such devi" +
+        "ce or address\nargument list too long\nexec format error\nbad fi" +
+        "le descriptor\nno child processes\nresource temporarily unavaila" +
+        "ble\ncannot allocate memory\npermission denied\nbad address\nblo" +
+        "ck device required\ndevice or resource busy\nfile exists\ninvali" +
+        "d cross-device link\nno such device\nnot a directory\nis a direc" +
+        "tory\ninvalid argument\ntoo many open files in system\ntoo many " +
+        "open files\ninappropriate ioctl for device\ntext file busy\nfile" +
+        " too large\nno space left on device\nillegal seek\nread-only fil" +
+        "e system\ntoo many links\nbroken pipe\nnumerical argument out of" +
+        " domain\nnumerical result out of range\nresource deadlock avoide" +
+        "d\nfile name too long\nno locks available\nfunction not implemen" +
+        "ted\ndirectory not empty\ntoo many levels of symbolic links\n\nn" +
+        "o message of desired type\nidentifier removed\nchannel number ou" +
+        "t of range\nlevel 2 not synchronized\nlevel 3 halted\nlevel 3 re" +
+        "set\nlink number out of range\nprotocol driver not attached\nno " +
+        "CSI structure available\nlevel 2 halted\ninvalid exchange\ninval" +
+        "id request descriptor\nexchange full\nno anode\ninvalid request " +
+        "code\ninvalid slot\n\nbad font file format\ndevice not a stream" +
+        "\nno data available\ntimer expired\nout of streams resources\nma" +
+        "chine is not on the network\npackage not installed\nobject is re" +
+        "mote\nlink has been severed\nadvertise error\nsrmount error\ncom" +
+        "munication error on send\nprotocol error\nmultihop attempted\nRF" +
+        "S specific error\nbad message\nvalue too large for defined data " +
+        "type\nname not unique on network\nfile descriptor in bad state\n" +
+        "remote address changed\ncan not access a needed shared library\n" +
+        "accessing a corrupted shared library\n.lib section in a.out corr" +
+        "upted\nattempting to link in too many shared libraries\ncannot e" +
+        "xec a shared library directly\ninvalid or incomplete multibyte o" +
+        "r wide character\ninterrupted system call should be restarted\ns" +
+        "treams pipe error\ntoo many users\nsocket operation on non-socke" +
+        "t\ndestination address required\nmessage too long\nprotocol wron" +
+        "g type for socket\nprotocol not available\nprotocol not supporte" +
+        "d\nsocket type not supported\noperation not supported\nprotocol " +
+        "family not supported\naddress family not supported by protocol\n" +
+        "address already in use\ncannot assign requested address\nnetwork" +
+        " is down\nnetwork is unreachable\nnetwork dropped connection on " +
+        "reset\nsoftware caused connection abort\nconnection reset by pee" +
+        "r\nno buffer space available\ntransport endpoint is already conn" +
+        "ected\ntransport endpoint is not connected\ncannot send after tr" +
+        "ansport endpoint shutdown\ntoo many references: cannot splice\nc" +
+        "onnection timed out\nconnection refused\nhost is down\nno route " +
+        "to host\noperation already in progress\noperation now in progres" +
+        "s\nstale file handle\nstructure needs cleaning\nnot a XENIX name" +
+        "d type file\nno XENIX semaphores available\nis a named type file" +
+        "\nremote I/O error\ndisk quota exceeded\nno medium found\nwrong " +
+        "medium type\noperation canceled\nrequired key not available\nkey" +
+        " has expired\nkey has been revoked\nkey was rejected by service" +
+        "\nowner died\nstate not recoverable\noperation not possible due " +
+        "to RF-kill"
+}
+
 
 // Returns the errno value of an error, for a protocol that carries it.
 // `Permission` stands for both EPERM and EACCES and returns EACCES.

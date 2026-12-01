@@ -576,3 +576,12 @@ test "the processors counted are those the machine lists, or fewer" {
     expect(counted >= 1)
     expect(count == 0 || counted <= count)
 }
+
+test "errno values are told in the words Go uses" {
+    expect(Describe(.Other(98)) == "address already in use")
+    expect(Describe(.Other(111)) == "connection refused")
+    expect(Describe(.Other(132)) == "operation not possible due to RF-kill")
+    expect(Describe(.Other(0)) == "errno 0")
+    expect(Describe(.Other(500)) == "errno 500")
+    expect(Describe(.Other(0 - 4)) == "errno -4")
+}
