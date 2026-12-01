@@ -45,6 +45,14 @@ extern c fn netInterfacesNative(
     &count u64
 ) i32 as linux_net_interfaces
 
+extern c fn netInterfaceOfNative(
+    where String,
+    within i32,
+    out *u8,
+    limit u64,
+    &count u64
+) i32 as linux_net_interface_of
+
 extern c fn netReceiveDescriptorsNative(
     descriptor i32,
     data *u8,
@@ -223,6 +231,39 @@ fn InterfaceAddresses() Result<own collections.Queue<InterfaceAddress>, Error> {
         })
     }
     .Ok(out)
+}
+
+fn interfaceOf(address String, within i32) String {
+    var count u64 = 0
+    // SAFETY: `buffer` holds 64 bytes until it is released here.
+    unsafe {
+        const buffer = bufferNative(64)
+        const code = netInterfaceOfNative(address, within, buffer, 64, &count)
+        if code != 0 {
+            releaseNative(buffer)
+            return ""
+        }
+        const copied = bytes.CopyFromRaw(buffer, count)
+        releaseNative(buffer)
+        const value = copied else {
+            return ""
+        }
+        return texts.Lossy(value)
+    }
+    ""
+}
+
+// Names the interface that holds an address, written with or without a
+// port, or nothing when none does. An IPv4 address matches its IPv6
+// mapped form.
+fn InterfaceHolding(address String) String {
+    interfaceOf(address, 0)
+}
+
+// Names the first interface whose network holds an address, written
+// with or without a port, or nothing when none does.
+fn InterfaceReaching(address String) String {
+    interfaceOf(address, 1)
 }
 
 fn prefixOf(value String) u32 {

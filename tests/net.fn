@@ -163,6 +163,13 @@ test "the loopback interface is listed with its prefix" {
         }
     }
     expect(found)
+    expect(InterfaceHolding("127.0.0.1") == "lo")
+    expect(InterfaceHolding("127.0.0.1:7412") == "lo")
+    expect(InterfaceHolding("[::ffff:127.0.0.1]:7412") == "lo")
+    expect(InterfaceHolding("127.0.0.9") == "")
+    expect(InterfaceReaching("127.0.0.9:1") == "lo")
+    expect(InterfaceReaching("203.0.113.9") != "lo")
+    expect(InterfaceHolding("not an address") == "")
 }
 
 test "a file in memory is mapped, written and read back" {

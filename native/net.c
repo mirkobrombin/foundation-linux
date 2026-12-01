@@ -404,3 +404,118 @@ void linux_memory_write(uint64_t address, uint64_t offset, const uint8_t *data,
                         uint64_t size) {
     memcpy((uint8_t *)(uintptr_t)address + offset, data, (size_t)size);
 }
+
+/* Reads a numeric address, with or without a port, into 16 bytes, an
+ * IPv4 one mapped into IPv6 as Go's net.IP holds it. */
+static int net_bytes(const fdn_string *where, uint8_t out[16]) {
+    char host[INET6_ADDRSTRLEN + 1];
+    size_t start = 0;
+    size_t end;
+    struct in_addr four;
+    if (where == NULL || where->length == 0 || where->length > INET6_ADDRSTRLEN + 8) {
+        return EINVAL;
+    }
+    end = where->length;
+    if (where->data[0] == '[') {
+        size_t close = 1;
+        while (close < where->length && where->data[close] != ']') {
+            close++;
+        }
+        if (close == where->length) {
+            return EINVAL;
+        }
+        start = 1;
+        end = close;
+    } else {
+        size_t colons = 0;
+        size_t index;
+        for (index = 0; index < where->length; index++) {
+            if (where->data[index] == ':') {
+                colons++;
+            }
+        }
+        if (colons == 1) {
+            end = (size_t)((const char *)memchr(where->data, ':', where->length) - where->data);
+        }
+    }
+    if (end <= start || end - start > INET6_ADDRSTRLEN) {
+        return EINVAL;
+    }
+    memcpy(host, where->data + start, end - start);
+    host[end - start] = '\0';
+    memset(out, 0, 16);
+    if (inet_pton(AF_INET, host, &four) == 1) {
+        out[10] = 0xff;
+        out[11] = 0xff;
+        memcpy(out + 12, &four, 4);
+        return 0;
+    }
+    return inet_pton(AF_INET6, host, out) == 1 ? 0 : EINVAL;
+}
+
+static void net_entry_bytes(const struct sockaddr *address, uint8_t out[16]) {
+    memset(out, 0, 16);
+    if (address->sa_family == AF_INET) {
+        out[10] = 0xff;
+        out[11] = 0xff;
+        memcpy(out + 12, &((const struct sockaddr_in *)address)->sin_addr, 4);
+    } else {
+        memcpy(out, &((const struct sockaddr_in6 *)address)->sin6_addr, 16);
+    }
+}
+
+/* Names the interface that holds an address (`within` 0) or whose network
+ * holds it (`within` 1), the first one in the order the kernel lists them,
+ * as Go's net.Interfaces walks them. Nothing written means none. */
+int32_t linux_net_interface_of(const fdn_string *where, int32_t within, uint8_t *out,
+                               uint64_t limit, uint64_t *count) {
+    struct ifaddrs *list;
+    struct ifaddrs *entry;
+    uint8_t wanted[16];
+    const int code = net_bytes(where, wanted);
+    *count = 0;
+    if (code != 0) {
+        return code;
+    }
+    if (getifaddrs(&list) != 0) {
+        return errno;
+    }
+    for (entry = list; entry != NULL; entry = entry->ifa_next) {
+        uint8_t held[16];
+        uint8_t mask[16];
+        int match = 1;
+        size_t index;
+        if (entry->ifa_addr == NULL ||
+            (entry->ifa_addr->sa_family != AF_INET && entry->ifa_addr->sa_family != AF_INET6)) {
+            continue;
+        }
+        net_entry_bytes(entry->ifa_addr, held);
+        memset(mask, 0xff, sizeof(mask));
+        if (within != 0) {
+            if (entry->ifa_netmask == NULL) {
+                continue;
+            }
+            if (entry->ifa_addr->sa_family == AF_INET) {
+                memcpy(mask + 12, &((const struct sockaddr_in *)entry->ifa_netmask)->sin_addr, 4);
+            } else {
+                memcpy(mask, &((const struct sockaddr_in6 *)entry->ifa_netmask)->sin6_addr, 16);
+            }
+        }
+        for (index = 0; index < 16; index++) {
+            if ((held[index] & mask[index]) != (wanted[index] & mask[index])) {
+                match = 0;
+                break;
+            }
+        }
+        if (match) {
+            const size_t length = strlen(entry->ifa_name);
+            if (length < limit) {
+                memcpy(out, entry->ifa_name, length);
+                *count = length;
+            }
+            break;
+        }
+    }
+    freeifaddrs(list);
+    return 0;
+}
