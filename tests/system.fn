@@ -585,3 +585,44 @@ test "errno values are told in the words Go uses" {
     expect(Describe(.Other(500)) == "errno 500")
     expect(Describe(.Other(0 - 4)) == "errno -4")
 }
+
+test "a duplicated descriptor reads the same file and outlives the first" {
+    const path = scratch() + "/linux-duplicate-test"
+    match WriteWhole(path, bytes.FromText("same")) {
+        Ok: {}
+        Err(_): {
+            expect(false)
+            return
+        }
+    }
+    const first = OpenToRead(path) else {
+        expect(false)
+        return
+    }
+    const copy = Duplicate(first) else {
+        expect(false)
+        return
+    }
+    expect(copy > 2 && copy != first)
+    CloseDescriptor(first)
+    const read = ReadSome(copy, 16) else {
+        expect(false)
+        return
+    }
+    const content = read.Text() else {
+        expect(false)
+        return
+    }
+    expect(content == "same")
+    CloseDescriptor(copy)
+    var refused = false
+    match Duplicate(-1) {
+        Ok(_): {}
+        Err(_): {
+            refused = true
+        }
+    }
+    expect(refused)
+    // The scratch file is only left over when removal fails.
+    discard RemovePath(path)
+}

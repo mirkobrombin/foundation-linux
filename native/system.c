@@ -535,6 +535,16 @@ int32_t linux_sync_descriptor(int32_t descriptor) {
     return fsync(descriptor) != 0 ? errno : 0;
 }
 
+int32_t linux_duplicate_descriptor(int32_t descriptor, int32_t *out) {
+    const int copy = fcntl(descriptor, F_DUPFD_CLOEXEC, 3);
+    *out = -1;
+    if (copy < 0) {
+        return errno;
+    }
+    *out = copy;
+    return 0;
+}
+
 /* Copies the bytes of a file into a new file with the given mode. */
 int32_t linux_copy_file(const fdn_string *from, const fdn_string *to,
                         uint32_t mode) {

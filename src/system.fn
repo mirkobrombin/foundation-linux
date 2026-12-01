@@ -59,6 +59,10 @@ extern c fn copySomeNative(
     &count u64
 ) i32 as linux_copy_some
 extern c fn syncDescriptorNative(descriptor i32) i32 as linux_sync_descriptor
+extern c fn duplicateDescriptorNative(
+    descriptor i32,
+    &copy i32
+) i32 as linux_duplicate_descriptor
 extern c fn removeEmptyDirectoryNative(
     path String
 ) i32 as linux_remove_empty_directory
@@ -338,6 +342,15 @@ fn RemoveEmptyDirectory(path String) Result<void, Error> {
 // file, is on the device.
 fn SyncDescriptor(descriptor i32) Result<void, Error> {
     check(syncDescriptorNative(descriptor))
+}
+
+// Returns a second descriptor for the same open file, above the standard
+// three and closed in programs this one starts.
+fn Duplicate(descriptor i32) Result<i32, Error> {
+    var copy i32 = -1
+    const code = duplicateDescriptorNative(descriptor, &copy)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(copy)
 }
 
 // Copies the bytes of a file into another, which is created or emptied
