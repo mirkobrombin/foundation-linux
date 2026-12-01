@@ -1,0 +1,150 @@
+package linux
+
+import std.bytes
+import std.fs
+
+fn rootPlace(name String) String {
+    const place = "testdata/root-" + name
+    match fs.RemoveTree(place, 256, 8) {
+        Ok: {}
+        // Nothing was there yet.
+        Err(problem): {}
+    }
+    MakeDirectory(place, 448) else {
+        panic("cannot make the place")
+    }
+    place
+}
+
+fn putIn(root Root, name String, content String) void {
+    const flags = WriteOnlyFlag() | CreateFlag() | TruncateFlag()
+    const descriptor = root.Open(name, flags | NoFollowFlag(), 384) else {
+        panic("cannot create " + name)
+    }
+    match WriteSome(descriptor, bytes.FromText(content)) {
+        Ok(count): {}
+        Err(error): panic("cannot write")
+    }
+    CloseDescriptor(descriptor)
+}
+
+fn must(result Result<void, Error>, what String) void {
+    match result {
+        Ok: {}
+        Err(error): panic(what)
+    }
+}
+
+fn escapes(error Error) bool {
+    ErrorNumber(error) == 18
+}
+
+test "a root keeps every name beneath it" {
+    const place = rootPlace("beneath")
+    const root = OpenRoot(place) else {
+        panic("cannot open the root")
+    }
+    must(root.MakeDirectory("inner", 493), "mkdir")
+    putIn(root, "inner/città.txt", "hello")
+    const found = root.Status("inner/città.txt") else {
+        panic("status")
+    }
+    expect(found.IsRegular() && found.Size == 5 && found.Permissions() == 384)
+    must(root.SymbolicLink("città.txt", "inner/near"), "symlink")
+    must(root.SymbolicLink("../../outside", "inner/far"), "symlink")
+    const target = root.ReadLink("inner/near") else {
+        panic("readlink")
+    }
+    expect(target == "città.txt")
+    const link = root.Status("inner/near") else {
+        panic("status")
+    }
+    expect(link.IsLink())
+    match root.Open("inner/far", ReadOnlyFlag(), 0) {
+        Ok(descriptor): expect(false)
+        Err(error): expect(escapes(error))
+    }
+    match root.Open("../beneath", ReadOnlyFlag(), 0) {
+        Ok(descriptor): expect(false)
+        Err(error): expect(escapes(error))
+    }
+    match root.Status("/etc/passwd") {
+        Ok(entry): expect(false)
+        Err(error): expect(escapes(error))
+    }
+    root.Close()
+}
+
+test "a root refuses a final link when asked and lists names" {
+    const place = rootPlace("links")
+    const root = OpenRoot(place) else {
+        panic("cannot open the root")
+    }
+    must(root.MakeDirectory("inner", 493), "mkdir")
+    putIn(root, "inner/città.txt", "hello")
+    must(root.SymbolicLink("città.txt", "inner/near"), "symlink")
+    must(root.SymbolicLink("../../outside", "inner/far"), "symlink")
+    match root.Open("inner/near", ReadOnlyFlag() | NoFollowFlag(), 0) {
+        Ok(descriptor): expect(false)
+        Err(error): expect(ErrorNumber(error) == 40)
+    }
+    const names = root.List("inner") else {
+        panic("list")
+    }
+    expect(names == "città.txt\0far\0near\0")
+    root.Close()
+}
+
+test "a root changes, moves and removes what is beneath it" {
+    const place = rootPlace("changes")
+    const root = OpenRoot(place) else {
+        panic("cannot open the root")
+    }
+    must(root.MakeDirectory("inner", 493), "mkdir")
+    putIn(root, "inner/città.txt", "hello")
+    must(root.SymbolicLink("città.txt", "inner/near"), "symlink")
+    must(root.SymbolicLink("../../outside", "inner/far"), "symlink")
+    must(root.ChangeMode("inner/città.txt", 416), "chmod")
+    must(root.SetTimes("inner/città.txt", 1700000000, 5), "times")
+    const changed = root.Status("inner/città.txt") else {
+        panic("status")
+    }
+    expect(changed.Permissions() == 416)
+    expect(changed.ModifiedSeconds == 1700000000)
+    expect(changed.ModifiedNanoseconds == 5)
+    must(root.ChangeOwner("inner/far", 0 - 1, 0 - 1), "chown")
+    must(root.Rename("inner/città.txt", "moved.txt"), "rename")
+    must(root.Remove("inner/near"), "remove link")
+    must(root.Remove("inner/far"), "remove link")
+    must(root.Remove("inner"), "remove directory")
+    const left = root.List(".") else {
+        panic("list")
+    }
+    expect(left == "moved.txt\0")
+    match root.Remove("missing") {
+        Ok: expect(false)
+        Err(error): expect(ErrorNumber(error) == 2)
+    }
+    root.Close()
+}
+
+test "a file can be opened with flags and locked" {
+    const place = rootPlace("flags")
+    const path = place + "/locked"
+    const flags = WriteOnlyFlag() | CreateFlag() | ExclusiveFlag()
+    const descriptor = OpenFile(path, flags, 384) else {
+        panic("open")
+    }
+    LockDescriptor(descriptor) else {
+        panic("lock")
+    }
+    CloseDescriptor(descriptor)
+    match OpenFile(path, flags, 384) {
+        Ok(again): expect(false)
+        Err(error): expect(ErrorNumber(error) == 17)
+    }
+    const facts = Status(path) else {
+        panic("status")
+    }
+    expect((facts.Mode & 511) == 384 || (facts.Mode & 511) == 256)
+}

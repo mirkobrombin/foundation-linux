@@ -1,0 +1,296 @@
+package linux
+
+extern c fn rootOpenNative(path String, &descriptor i32) i32 as linux_root_open
+
+extern c fn rootOpenFileNative(
+    root i32,
+    path String,
+    flags i32,
+    mode u32,
+    &descriptor i32
+) i32 as linux_root_open_file
+
+extern c fn rootStatusNative(
+    root i32,
+    path String,
+    &mode u32,
+    &size u64,
+    &seconds i64,
+    &nanoseconds i64
+) i32 as linux_root_status
+
+extern c fn rootReadLinkNative(
+    root i32,
+    path String,
+    &code i32
+) String as linux_root_read_link
+
+extern c fn rootMakeDirectoryNative(
+    root i32,
+    path String,
+    mode u32
+) i32 as linux_root_make_directory
+
+extern c fn rootChangeOwnerNative(
+    root i32,
+    path String,
+    user i64,
+    group i64
+) i32 as linux_root_change_owner
+
+extern c fn rootChangeModeNative(
+    root i32,
+    path String,
+    mode u32
+) i32 as linux_root_change_mode
+
+extern c fn rootSetTimesNative(
+    root i32,
+    path String,
+    seconds i64,
+    nanoseconds i64
+) i32 as linux_root_set_times
+
+extern c fn rootSymbolicLinkNative(
+    root i32,
+    target String,
+    path String
+) i32 as linux_root_symbolic_link
+
+extern c fn rootRemoveNative(root i32, path String) i32 as linux_root_remove
+
+extern c fn rootRenameNative(
+    root i32,
+    from String,
+    to String
+) i32 as linux_root_rename
+
+extern c fn rootListNative(
+    root i32,
+    path String,
+    &code i32
+) String as linux_root_list
+
+extern c fn lockDescriptorNative(descriptor i32) i32 as linux_lock_descriptor
+
+extern c fn openFileNative(
+    path String,
+    flags i32,
+    mode u32,
+    &descriptor i32
+) i32 as linux_open_file
+
+// Opens to read only.
+fn ReadOnlyFlag() i32 {
+    0
+}
+
+// Opens to write only.
+fn WriteOnlyFlag() i32 {
+    1
+}
+
+// Opens to read and write.
+fn ReadWriteFlag() i32 {
+    2
+}
+
+// Creates the file when it is missing.
+fn CreateFlag() i32 {
+    64
+}
+
+// Fails when the file is already there, with CreateFlag.
+fn ExclusiveFlag() i32 {
+    128
+}
+
+// Empties the file.
+fn TruncateFlag() i32 {
+    512
+}
+
+// Writes at the end of the file.
+fn AppendFlag() i32 {
+    1024
+}
+
+// Opens only a directory.
+fn DirectoryFlag() i32 {
+    65536
+}
+
+// Fails on a final symbolic link instead of following it.
+fn NoFollowFlag() i32 {
+    131072
+}
+
+// Opens a file with open(2) flags, the ones above or-ed together, and a
+// mode for a file it creates, less the process mask. The descriptor is
+// closed in programs this one starts.
+fn OpenFile(path String, flags i32, mode u32) Result<i32, Error> {
+    var descriptor i32 = -1
+    const code = openFileNative(path, flags, mode, &descriptor)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(descriptor)
+}
+
+// Takes an exclusive flock(2) lock on an open file, waiting for it. It
+// ends when the descriptor is closed.
+fn LockDescriptor(descriptor i32) Result<void, Error> {
+    check(lockDescriptorNative(descriptor))
+}
+
+// What a file beneath a root is, without following a final symbolic link.
+struct RootEntry {
+    // Holds the type and permission bits.
+    Mode u32
+    // Counts the bytes of a regular file.
+    Size u64
+    // Holds the seconds of the last change since 1970 UTC.
+    ModifiedSeconds i64
+    // Holds the nanoseconds within that second.
+    ModifiedNanoseconds i64
+
+    // Reports whether this is a directory.
+    fn IsDirectory(self) bool {
+        (self.Mode & 61440) == 16384
+    }
+
+    // Reports whether this is a regular file.
+    fn IsRegular(self) bool {
+        (self.Mode & 61440) == 32768
+    }
+
+    // Reports whether this is a symbolic link.
+    fn IsLink(self) bool {
+        (self.Mode & 61440) == 40960
+    }
+
+    // Returns the permission bits.
+    fn Permissions(self) u32 {
+        self.Mode & 511
+    }
+}
+
+// A directory that file operations stay beneath, as Go's os.Root does:
+// every name is relative to it, and a name that leads out of it, through
+// "..", an absolute path or a symbolic link, fails with errno EXDEV.
+struct Root {
+    // Holds the descriptor of the directory.
+    Descriptor i32
+
+    // Opens a file beneath the root with open(2) flags and a mode for a
+    // file it creates.
+    fn Open(self, name String, flags i32, mode u32) Result<i32, Error> {
+        var descriptor i32 = -1
+        const code = rootOpenFileNative(
+            self.Descriptor,
+            name,
+            flags,
+            mode,
+            &descriptor
+        )
+        if code != 0 return .Err(errorFor(code))
+        .Ok(descriptor)
+    }
+
+    // Reports on a file beneath the root without following a final
+    // symbolic link; "." is the root itself.
+    fn Status(self, name String) Result<RootEntry, Error> {
+        var mode u32 = 0
+        var size u64 = 0
+        var seconds i64 = 0
+        var nanoseconds i64 = 0
+        const code = rootStatusNative(
+            self.Descriptor,
+            name,
+            &mode,
+            &size,
+            &seconds,
+            &nanoseconds
+        )
+        if code != 0 return .Err(errorFor(code))
+        .Ok(RootEntry {
+            Mode = mode
+            Size = size
+            ModifiedSeconds = seconds
+            ModifiedNanoseconds = nanoseconds
+        })
+    }
+
+    // Returns where a symbolic link beneath the root points. A target that
+    // is not UTF-8 fails with errno EILSEQ.
+    fn ReadLink(self, name String) Result<String, Error> {
+        var code i32 = 0
+        const target = rootReadLinkNative(self.Descriptor, name, &code)
+        if code != 0 return .Err(errorFor(code))
+        .Ok(target)
+    }
+
+    // Creates one directory beneath the root.
+    fn MakeDirectory(self, name String, mode u32) Result<void, Error> {
+        check(rootMakeDirectoryNative(self.Descriptor, name, mode))
+    }
+
+    // Gives a file beneath the root an owner and a group, without
+    // following a final symbolic link; -1 keeps either.
+    fn ChangeOwner(self, name String, user i64, group i64) Result<void, Error> {
+        check(rootChangeOwnerNative(self.Descriptor, name, user, group))
+    }
+
+    // Sets the permission bits of a file beneath the root, following a
+    // final symbolic link that stays beneath it.
+    fn ChangeMode(self, name String, mode u32) Result<void, Error> {
+        check(rootChangeModeNative(self.Descriptor, name, mode))
+    }
+
+    // Sets when a file beneath the root was last read and changed.
+    fn SetTimes(
+        self,
+        name String,
+        seconds i64,
+        nanoseconds i64
+    ) Result<void, Error> {
+        check(rootSetTimesNative(self.Descriptor, name, seconds, nanoseconds))
+    }
+
+    // Makes a symbolic link beneath the root that points at a target.
+    fn SymbolicLink(self, target String, name String) Result<void, Error> {
+        check(rootSymbolicLinkNative(self.Descriptor, target, name))
+    }
+
+    // Removes a file or an empty directory beneath the root, as Go's
+    // Root.Remove does.
+    fn Remove(self, name String) Result<void, Error> {
+        check(rootRemoveNative(self.Descriptor, name))
+    }
+
+    // Gives a file beneath the root a new name beneath it.
+    fn Rename(self, from String, to String) Result<void, Error> {
+        check(rootRenameNative(self.Descriptor, from, to))
+    }
+
+    // Lists the names in a directory beneath the root, sorted bytewise,
+    // each followed by a NUL byte. A name that is not UTF-8 fails the
+    // listing with errno EILSEQ rather than being changed.
+    fn List(self, name String) Result<String, Error> {
+        var code i32 = 0
+        const names = rootListNative(self.Descriptor, name, &code)
+        if code != 0 return .Err(errorFor(code))
+        .Ok(names)
+    }
+
+    // Closes the root.
+    fn Close(self) void {
+        CloseDescriptor(self.Descriptor)
+    }
+}
+
+// Opens a directory as a Root.
+fn OpenRoot(path String) Result<Root, Error> {
+    var descriptor i32 = -1
+    const code = rootOpenNative(path, &descriptor)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(Root { Descriptor = descriptor })
+}
