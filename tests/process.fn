@@ -280,3 +280,39 @@ test "one child is collected without touching the others" {
     }
     expect(other.Process == second && other.Code == 4)
 }
+
+test "a poller is ready to another when what it watches is" {
+    const inner = NewPoller() else {
+        panic("inner poller")
+    }
+    const outer = NewPoller() else {
+        panic("outer poller")
+    }
+    const ends = Pipe() else {
+        panic("pipe")
+    }
+    inner.Watch(ends.Reader, 7) else {
+        panic("watch the pipe")
+    }
+    outer.Watch(inner.Descriptor(), 1) else {
+        panic("watch the poller")
+    }
+    const idle = outer.Wait(0) else {
+        panic("wait")
+    }
+    expect(idle.TimedOut)
+    const sent = WriteSome(ends.Writer, bytes.FromText("x")) else {
+        panic("write")
+    }
+    expect(sent == 1)
+    const woke = outer.Wait(1000) else {
+        panic("wait")
+    }
+    expect(!woke.TimedOut && woke.Token == 1)
+    const ready = inner.Wait(0) else {
+        panic("wait")
+    }
+    expect(ready.Token == 7)
+    CloseDescriptor(ends.Reader)
+    CloseDescriptor(ends.Writer)
+}

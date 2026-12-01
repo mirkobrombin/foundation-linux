@@ -362,6 +362,13 @@ struct Ready {
 struct Poller {
     descriptor i32
 
+    // Returns the descriptor of the poller itself, readable when one of the
+    // descriptors it watches is ready, so a poller can be watched by
+    // another.
+    fn Descriptor(self) i32 {
+        self.descriptor
+    }
+
     // Starts watching a descriptor; `token` comes back when it is ready.
     fn Watch(self, descriptor i32, token u64) Result<void, Error> {
         check(pollerWatchNative(self.descriptor, descriptor, token))
