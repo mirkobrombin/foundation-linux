@@ -31,6 +31,7 @@ struct spawnPlan {
     passed kernelMemory
     passedCount u64
     listenAt u64
+    closeOthers bool
     hasNice bool
     nice i64
     policy i64
@@ -286,21 +287,23 @@ fn spawnChild(plan spawnPlan, reportWrite i32, slot kernelMemory, scratch kernel
         }
         index += 1
     }
-    // SAFETY: close_range takes only integers.
-    unsafe {
-        result = syscall("close_range", plan.passedCount + 3, kernelAllDescriptors(), 4)
-    }
-    if result != 0 {
-        var descriptor = plan.passedCount + 3
-        while descriptor < 4096 {
-            // SAFETY: fcntl with F_GETFD and F_SETFD takes only integers.
-            unsafe {
-                const flags = syscall("fcntl", descriptor, 1, 0)
-                if flags >= 0 {
-                    discard syscall("fcntl", descriptor, 2, flags | 1)
+    if plan.closeOthers {
+        // SAFETY: close_range takes only integers.
+        unsafe {
+            result = syscall("close_range", plan.passedCount + 3, kernelAllDescriptors(), 4)
+        }
+        if result != 0 {
+            var descriptor = plan.passedCount + 3
+            while descriptor < 4096 {
+                // SAFETY: fcntl with F_GETFD and F_SETFD takes only integers.
+                unsafe {
+                    const flags = syscall("fcntl", descriptor, 1, 0)
+                    if flags >= 0 {
+                        discard syscall("fcntl", descriptor, 2, flags | 1)
+                    }
                 }
+                descriptor += 1
             }
-            descriptor += 1
         }
     }
     if plan.listenAt != 0 {
@@ -340,8 +343,9 @@ fn spawnPipe(&reader i32, &writer i32) i32 {
     0
 }
 
-fn spawnStart(plan spawnPlan, &process i32) i32 {
+fn spawnStart(plan spawnPlan, &process i32, &fromChild bool) i32 {
     process = 0
+    fromChild = false
     var reportRead i32 = -1
     var reportWrite i32 = -1
     const piped = spawnPipe(&reportRead, &reportWrite)
@@ -392,6 +396,7 @@ fn spawnStart(plan spawnPlan, &process i32) i32 {
         var code i32 = 0
         var signal i32 = 0
         discard spawnWait(started, true, &ended, &code, &signal)
+        fromChild = true
         const reported = kernelSigned32(kernelPeek32(slot, 0))
         if reported != 0 return reported
         return 5
@@ -468,6 +473,7 @@ fn spawnSimple(path String, arguments String, environment String) Result<spawnPl
         passed = kernelAllocate(4)
         passedCount = 0
         listenAt = 0
+        closeOthers = false
         hasNice = false
         nice = 0
         policy = -1

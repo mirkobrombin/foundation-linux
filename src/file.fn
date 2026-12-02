@@ -2,36 +2,6 @@ package linux
 
 import std.bytes
 
-extern c fn readRangeNative(
-    path String,
-    offset u64,
-    length u64,
-    &count u64,
-    &status i32
-) *u8 as linux_read_range
-
-extern c fn releaseNative(buffer *u8) void as linux_release
-
-extern c fn writeWholeNative(
-    path String,
-    data *const u8,
-    length u64
-) i32 as linux_write_whole
-
-extern c fn writeRangeNative(
-    path String,
-    offset u64,
-    data *const u8,
-    length u64
-) i32 as linux_write_range
-
-extern c fn clearImmutableNative(path String) i32 as linux_clear_immutable
-
-extern c fn nvmeHealthNative(
-    path String,
-    &status i32
-) *u8 as linux_nvme_health
-
 // Largest range `ReadRange` returns in one call.
 fn MaxRange() u64 {
     16777216

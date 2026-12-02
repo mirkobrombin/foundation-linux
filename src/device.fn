@@ -2,29 +2,6 @@ package linux
 
 import std.bytes
 
-extern c fn openNative(
-    path String,
-    flags i32,
-    &descriptor i32
-) i32 as linux_open
-
-extern c fn closeNative(descriptor i32) void as linux_close
-
-extern c fn controlNative(
-    descriptor i32,
-    request u64,
-    argument *u8
-) i32 as linux_control
-
-extern c fn controlValueNative(
-    descriptor i32,
-    request u64,
-    value u64,
-    &result i64
-) i32 as linux_control_value
-
-extern c fn bufferNative(size u64) *u8 as linux_buffer
-
 // Tells how a file or device is opened.
 enum Access {
     // Open for reading only.

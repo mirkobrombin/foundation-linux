@@ -1,20 +1,5 @@
 package linux
 
-extern c fn statusNative(
-    path String,
-    follow i32,
-    &mode u32,
-    &size u64,
-    &device u64,
-    &major u32,
-    &minor u32
-) i32 as linux_status
-
-extern c fn filesystemMagicNative(
-    path String,
-    &magic u64
-) i32 as linux_filesystem_magic
-
 // What the kernel reports about one file.
 struct FileStatus {
     // Holds the type and permission bits.
@@ -98,13 +83,6 @@ fn LinkStatus(path String) Result<FileStatus, Error> {
     status(path, 0)
 }
 
-extern c fn readLinkNative(path String, &code i32) String as linux_read_link
-
-extern c fn resolvePathNative(
-    path String,
-    &code i32
-) String as linux_resolve_path
-
 // Returns where a symbolic link points, as written in the link.
 fn ReadLink(path String) Result<String, Error> {
     var code i32 = 0
@@ -122,11 +100,6 @@ fn ResolvePath(path String) Result<String, Error> {
     .Ok(resolved)
 }
 
-extern c fn subdirectoriesNative(
-    path String,
-    &code i32
-) String as linux_subdirectories
-
 // Returns the names of the directories inside a directory, a NUL byte
 // after each, in the order the kernel lists them. It asks the kernel for
 // the kind of each entry along with its name, so a large directory costs
@@ -138,8 +111,6 @@ fn Subdirectories(path String) Result<String, Error> {
     if code != 0 return .Err(errorFor(code))
     .Ok(names)
 }
-
-extern c fn fileNumberNative(path String, &number u64) i32 as linux_file_number
 
 // Reports whether two paths name the same file: one file system and one
 // file number.

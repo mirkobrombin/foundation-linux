@@ -236,7 +236,8 @@ fn toolRun(tool Tool) Result<ToolEnd, i32> {
     plan.output = outWrite
     plan.errors = if tool.Split { errWrite } else { outWrite }
     var child i32 = 0
-    failure = spawnStart(plan, &child)
+    var fromChild = false
+    failure = spawnStart(plan, &child, &fromChild)
     kernelClose(feedRead)
     kernelClose(outWrite)
     if errWrite >= 0 {

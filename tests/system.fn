@@ -2,6 +2,7 @@ package linux
 
 import std.bytes
 import std.env
+import std.format
 import std.fs
 import std.text
 
@@ -645,4 +646,239 @@ test "device event hashes match the device manager's" {
     expect(kernelMurmurText("partition") == 3408086153)
     expect(kernelMurmurText("seat") == 1130053184)
     expect(kernelMurmurText("uaccess") == 3901673676)
+}
+
+test "UTC times and zone names match the C library" {
+    expectUTC(0, 1970, 1, 1, 0, 0, 0, 4)
+    expectUTC(-1, 1969, 12, 31, 23, 59, 59, 3)
+    expectUTC(86399, 1970, 1, 1, 23, 59, 59, 4)
+    expectUTC(86400, 1970, 1, 2, 0, 0, 0, 5)
+    expectUTC(-86400, 1969, 12, 31, 0, 0, 0, 3)
+    expectUTC(951782400, 2000, 2, 29, 0, 0, 0, 2)
+    expectUTC(4102444800, 2100, 1, 1, 0, 0, 0, 5)
+    expectUTC(-2208988800, 1900, 1, 1, 0, 0, 0, 1)
+    expectUTC(253402300799, 9999, 12, 31, 23, 59, 59, 5)
+    expectUTC(-62135596800, 1, 1, 1, 0, 0, 0, 1)
+    expectUTC(1700000000, 2023, 11, 14, 22, 13, 20, 2)
+    expectUTC(2147483647, 2038, 1, 19, 3, 14, 7, 2)
+    expectUTC(2147483648, 2038, 1, 19, 3, 14, 8, 2)
+    expectUTC(-2147483649, 1901, 12, 13, 20, 45, 51, 5)
+    expectUTC(8022074679, 2224, 3, 18, 2, 4, 39, 4)
+    expectUTC(-84319355824, -702, 1, 9, 12, 42, 56, 4)
+    expectUTC(-71928600533, -310, 9, 3, 1, 11, 7, 0)
+    expectUTC(60484411896, 3886, 9, 4, 1, 31, 36, 6)
+    expectUTC(-41986005259, 639, 7, 8, 20, 45, 41, 1)
+    expectUTC(-78364120872, -514, 9, 27, 20, 38, 48, 1)
+    expectUTC(13531643738, 2398, 10, 20, 5, 55, 38, 2)
+    expectUTC(-35275463793, 852, 3, 1, 4, 3, 27, 5)
+    expectUTC(50713464793, 3577, 1, 17, 9, 33, 13, 1)
+    expectUTC(-85291802074, -733, 3, 18, 8, 45, 26, 5)
+    expectUTC(58170125487, 3813, 5, 4, 8, 11, 27, 2)
+    expectUTC(72757495897, 4275, 8, 5, 15, 31, 37, 4)
+    expectUTC(61608595125, 3922, 4, 20, 10, 38, 45, 4)
+    expectUTC(-83044719191, -662, 6, 2, 6, 26, 49, 1)
+    expectUTC(61392428239, 3915, 6, 14, 12, 17, 19, 1)
+    expectUTC(-85411368428, -737, 6, 3, 11, 52, 52, 0)
+    expectUTC(-35677474100, 839, 6, 5, 6, 31, 40, 0)
+    expectUTC(50523926448, 3571, 1, 15, 16, 0, 48, 5)
+    expectUTC(-61953167669, 6, 10, 13, 10, 45, 31, 5)
+    expectUTC(12913012118, 2379, 3, 14, 3, 48, 38, 3)
+    expectUTC(46648458916, 3448, 3, 25, 17, 15, 16, 6)
+    expectUTC(55124736448, 3716, 10, 31, 18, 47, 28, 6)
+    expectUTC(51648774712, 3606, 9, 7, 17, 51, 52, 4)
+    expectUTC(88188829743, 4764, 8, 5, 1, 9, 3, 3)
+    expectUTC(-73453982325, -358, 5, 3, 4, 1, 15, 6)
+    expectUTC(57116776337, 3779, 12, 16, 19, 12, 17, 4)
+    expectUTC(-45716279993, 521, 4, 23, 9, 20, 7, 3)
+    expectUTC(-72630760957, -332, 6, 3, 4, 37, 23, 0)
+    expectUTC(95626072873, 5000, 4, 9, 6, 1, 13, 3)
+    expectUTC(54888499255, 3709, 5, 7, 13, 20, 55, 2)
+    expectUTC(67759709620, 4117, 3, 21, 21, 33, 40, 0)
+    expectUTC(34028572127, 3048, 4, 28, 5, 8, 47, 5)
+    expectUTC(48951183700, 3521, 3, 15, 15, 1, 40, 2)
+    expectUTC(25903303407, 2790, 11, 4, 18, 3, 27, 0)
+    expectUTC(730659888, 1993, 2, 25, 17, 4, 48, 4)
+    expectUTC(-34288001107, 883, 6, 16, 3, 14, 53, 3)
+    expectUTC(-49343525849, 406, 5, 14, 9, 2, 31, 0)
+    expectUTC(-77476776965, -486, 11, 11, 1, 3, 55, 3)
+    expectUTC(-15928490321, 1465, 3, 31, 11, 21, 19, 5)
+    expectUTC(35399687969, 3091, 10, 9, 14, 39, 29, 5)
+    expectStamp(2023, 11, 14, 22, 13, 20, 1700000000)
+    expectStamp(2024, 13, 1, 0, 0, 0, 1735689600)
+    expectStamp(2024, 0, 1, 0, 0, 0, 1701388800)
+    expectStamp(2024, -13, 40, 25, 61, 61, 1670724121)
+    expectStamp(1969, 12, 31, 23, 59, 59, -1)
+    expectStamp(2000, 2, 30, 0, 0, 0, 951868800)
+    expectStamp(1900, 1, 1, 0, 0, -1, -2208988801)
+    expectStamp(2100, 3, 0, -1, 0, 0, 4107452400)
+    expectStamp(1407, 16, 17, 6, 55, -82, -17725799182)
+    expectStamp(484, 2, 13, -9, 93, -13, -46889911633)
+    expectStamp(623, 29, 22, 23, -90, 71, -42431826529)
+    expectStamp(318, 18, 31, 43, -20, -13, -52084790413)
+    expectStamp(2848, -8, 36, 33, 48, 16, 27686396896)
+    expectStamp(282, 23, -29, 4, 21, 78, -53212880262)
+    expectStamp(2721, -26, -33, 9, 65, 47, 23625252347)
+    expectStamp(2791, 22, 17, 6, 83, -2, 25964868178)
+    expectStamp(2739, -8, -38, 29, -10, -57, 24240228543)
+    expectStamp(2503, -23, 23, -23, -45, 96, 16758576996)
+    expectStamp(1178, -22, 54, 1, 1, 0, -25048997940)
+    expectStamp(2034, -25, -19, 27, 2, 40, 1949626960)
+    expectStamp(1139, 26, -23, 25, 40, -29, -26160013229)
+    expectStamp(2894, -4, 5, 18, -41, -62, 29145892678)
+    expectStamp(340, -19, -21, -1, 68, -41, -51492498761)
+    expectStamp(50, 1, 66, 45, -54, -33, -60583521273)
+    expectStamp(1155, -30, -22, 23, 36, -6, -25802411046)
+    expectStamp(2498, 6, 0, -14, 76, 31, 16675067791)
+    expectStamp(2530, 11, 46, -24, 16, 99, 17701978659)
+    expectStamp(2788, 21, 31, 20, 1, 2, 25868836862)
+    expectStamp(1615, -24, 21, 21, -85, -52, -11266662352)
+    expectStamp(276, -17, 16, -10, -72, -13, -53503672333)
+    expectStamp(2461, -27, -27, -30, 45, -62, 15418320238)
+    expectStamp(2198, -24, 6, 48, -94, -82, 7129808678)
+    expectStamp(852, 9, 8, -11, 62, -36, -35259011916)
+    expectStamp(1423, 8, 6, 30, -69, -71, -17242830611)
+    expectStamp(2000, -1, 21, 31, -21, -79, 943252661)
+    expectStamp(591, -24, 55, 13, 89, -33, -43578034293)
+    expectStamp(1961, 23, 48, -10, 32, -95, -222168575)
+    expectStamp(841, 30, 27, 16, -63, 76, -35549312504)
+    expectZone("Europe/Rome", 0, "CET")
+    expectZone("Europe/Rome", 1700000000, "CET")
+    expectZone("Europe/Rome", 1720000000, "CEST")
+    expectZone("Europe/Rome", -1000000000, "CET")
+    expectZone("Europe/Rome", 4102444800, "CET")
+    expectZone("Europe/Rome", 1300000000, "CET")
+    expectZone("Europe/Rome", 1000000000, "CEST")
+    expectZone("America/New_York", 0, "EST")
+    expectZone("America/New_York", 1700000000, "EST")
+    expectZone("America/New_York", 1720000000, "EDT")
+    expectZone("America/New_York", -1000000000, "EDT")
+    expectZone("America/New_York", 4102444800, "EST")
+    expectZone("America/New_York", 1300000000, "EDT")
+    expectZone("America/New_York", 1000000000, "EDT")
+    expectZone("Australia/Lord_Howe", 0, "AEST")
+    expectZone("Australia/Lord_Howe", 1700000000, "+11")
+    expectZone("Australia/Lord_Howe", 1720000000, "+1030")
+    expectZone("Australia/Lord_Howe", -1000000000, "AEST")
+    expectZone("Australia/Lord_Howe", 4102444800, "+11")
+    expectZone("Australia/Lord_Howe", 1300000000, "+11")
+    expectZone("Australia/Lord_Howe", 1000000000, "+1030")
+    expectZone("Asia/Kolkata", 0, "IST")
+    expectZone("Asia/Kolkata", 1700000000, "IST")
+    expectZone("Asia/Kolkata", 1720000000, "IST")
+    expectZone("Asia/Kolkata", -1000000000, "IST")
+    expectZone("Asia/Kolkata", 4102444800, "IST")
+    expectZone("Asia/Kolkata", 1300000000, "IST")
+    expectZone("Asia/Kolkata", 1000000000, "IST")
+    expectZone("Etc/UTC", 0, "UTC")
+    expectZone("Etc/UTC", 1700000000, "UTC")
+    expectZone("Etc/UTC", 1720000000, "UTC")
+    expectZone("Etc/UTC", -1000000000, "UTC")
+    expectZone("Etc/UTC", 4102444800, "UTC")
+    expectZone("Etc/UTC", 1300000000, "UTC")
+    expectZone("Etc/UTC", 1000000000, "UTC")
+    expectZone("America/Sao_Paulo", 0, "-03")
+    expectZone("America/Sao_Paulo", 1700000000, "-03")
+    expectZone("America/Sao_Paulo", 1720000000, "-03")
+    expectZone("America/Sao_Paulo", -1000000000, "-03")
+    expectZone("America/Sao_Paulo", 4102444800, "-03")
+    expectZone("America/Sao_Paulo", 1300000000, "-03")
+    expectZone("America/Sao_Paulo", 1000000000, "-03")
+    expectZone("CET-1CEST,M3.5.0,M10.5.0/3", 0, "CET")
+    expectZone("CET-1CEST,M3.5.0,M10.5.0/3", 1700000000, "CET")
+    expectZone("CET-1CEST,M3.5.0,M10.5.0/3", 1720000000, "CEST")
+    expectZone("CET-1CEST,M3.5.0,M10.5.0/3", -1000000000, "CET")
+    expectZone("CET-1CEST,M3.5.0,M10.5.0/3", 4102444800, "CET")
+    expectZone("CET-1CEST,M3.5.0,M10.5.0/3", 1300000000, "CET")
+    expectZone("CET-1CEST,M3.5.0,M10.5.0/3", 1000000000, "CEST")
+    expectZone("<+0545>-5:45", 0, "+0545")
+    expectZone("<+0545>-5:45", 1700000000, "+0545")
+    expectZone("<+0545>-5:45", 1720000000, "+0545")
+    expectZone("<+0545>-5:45", -1000000000, "+0545")
+    expectZone("<+0545>-5:45", 4102444800, "+0545")
+    expectZone("<+0545>-5:45", 1300000000, "+0545")
+    expectZone("<+0545>-5:45", 1000000000, "+0545")
+    expectZone("AEST-10AEDT,M10.1.0,M4.1.0/3", 0, "AEDT")
+    expectZone("AEST-10AEDT,M10.1.0,M4.1.0/3", 1700000000, "AEDT")
+    expectZone("AEST-10AEDT,M10.1.0,M4.1.0/3", 1720000000, "AEST")
+    expectZone("AEST-10AEDT,M10.1.0,M4.1.0/3", -1000000000, "AEDT")
+    expectZone("AEST-10AEDT,M10.1.0,M4.1.0/3", 4102444800, "AEDT")
+    expectZone("AEST-10AEDT,M10.1.0,M4.1.0/3", 1300000000, "AEDT")
+    expectZone("AEST-10AEDT,M10.1.0,M4.1.0/3", 1000000000, "AEST")
+    expectZone("JST-9", 0, "JST")
+    expectZone("JST-9", 1700000000, "JST")
+    expectZone("JST-9", 1720000000, "JST")
+    expectZone("JST-9", -1000000000, "JST")
+    expectZone("JST-9", 4102444800, "JST")
+    expectZone("JST-9", 1300000000, "JST")
+    expectZone("JST-9", 1000000000, "JST")
+    SetEnvironment("TZ", ":/etc/localtime") else { panic("cannot set") }
+}
+
+fn expectUTC(seconds i64, year i64, month i64, day i64, hour i64, minute i64, second i64, weekday i64) void {
+    const moment = UTCTimeOf(seconds) else { panic("no time") }
+    expect(moment.Year == year && moment.Month == month && moment.Day == day)
+    expect(moment.Hour == hour && moment.Minute == minute && moment.Second == second && moment.Weekday == weekday)
+}
+
+fn expectStamp(year i64, month i64, day i64, hour i64, minute i64, second i64, seconds i64) void {
+    const stamp = UTCStamp(year, month, day, hour, minute, second) else { panic("no stamp") }
+    expect(stamp == seconds)
+}
+
+fn expectZone(zone String, seconds i64, name String) void {
+    SetEnvironment("TZ", zone) else { panic("cannot set") }
+    expect(ZoneName(seconds) == name)
+}
+
+fn shellSays(script String) String {
+    const ended = RunTool(NewTool("sh", "sh\0-c\0" + script + "\0")) else { panic("no tool") }
+    expect(ended.Succeeded())
+    const size = text.ByteLen(ended.Output)
+    if text.EndsWith(ended.Output, "\n") {
+        const trimmed = text.Slice(ended.Output, 0, size - 1) else { panic("no text") }
+        return trimmed
+    }
+    text.Copy(ended.Output)
+}
+
+test "what the kernel and the files say matches the core utilities" {
+    expect(KernelRelease() == shellSays("uname -r"))
+    expect(Machine() == shellSays("uname -m"))
+    expect(HostName() == shellSays("uname -n"))
+    expect(KernelVersion() == shellSays("uname -v"))
+    expect(format.U64(Processors()) == shellSays("nproc"))
+    const base = scratch() + "/linux-resolve"
+    discard shellSays("rm -rf '" + base + "'; mkdir -p '" + base + "/a/b' '" + base + "/c'; touch '" + base + "/a/file'; " +
+        "ln -s ../c '" + base + "/a/b/up'; ln -s '" + base + "/a' '" + base + "/abs'; ln -s file '" + base + "/a/near'; " +
+        "ln -s loop '" + base + "/loop'; ln -s loop2 '" + base + "/loop2' 2>/dev/null; true")
+    const paths = [
+        base + "/a/b/up",
+        base + "/abs/b/../file",
+        base + "/abs/./near",
+        base + "//a///b/",
+        base + "/a/b/up/../a"
+    ]
+    for path in paths {
+        const mine = ResolvePath(path)
+        match mine {
+            Ok(resolved): expect(resolved == shellSays("realpath -e '" + path + "'"))
+            Err(error): expect(shellSays("realpath -e '" + path + "' >/dev/null 2>&1 && echo yes || echo no") == "no")
+        }
+    }
+    match ResolvePath(base + "/a/file/") {
+        Ok(resolved): panic("a file was taken for a directory")
+        Err(error): {}
+    }
+    match ResolvePath(base + "/loop") {
+        Ok(resolved): panic("a loop resolved")
+        Err(error): {}
+    }
+    const names = Subdirectories(base + "/a") else { panic("no listing") }
+    expect(names == "b\0")
+    const status = Status(base + "/a/file") else { panic("no status") }
+    expect(format.U64(status.Size) == shellSays("stat -c %s '" + base + "/a/file'"))
+    const free = FreeSpace(base) else { panic("no room") }
+    const counted = shellSays("stat -f -c '%a %S' '" + base + "' | { read a s; echo $((a * s)); }")
+    expect(format.U64(free) == counted)
+    discard shellSays("rm -rf '" + base + "'")
 }

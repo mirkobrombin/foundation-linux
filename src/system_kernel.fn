@@ -1,0 +1,1320 @@
+package linux
+
+import std.bytes
+import std.env
+import std.text
+
+fn kernelAscii(memory kernelMemory, offset u64, length u64) String {
+    const copy = kernelAllocate(length + 1)
+    var at u64 = 0
+    while at < length {
+        const byte = kernelPeek8(memory, offset + at)
+        if byte == 0 || byte >= 128 {
+            kernelPoke8(copy, at, 63)
+        } else {
+            kernelPoke8(copy, at, byte)
+        }
+        at += 1
+    }
+    const data = kernelCopyOut(copy, 0, length)
+    const value = data.Text() else { return "" }
+    value
+}
+
+fn kernelUname(field u64) String {
+    const name = kernelAllocate(390)
+    var result isize = 0
+    // SAFETY: struct utsname is 390 bytes, the size of the allocation.
+    unsafe {
+        result = syscall("uname", name.address)
+    }
+    if result != 0 return ""
+    var length u64 = 0
+    while length < 64 && kernelPeek8(name, field * 65 + length) != 0 {
+        length += 1
+    }
+    kernelAscii(name, field * 65, length)
+}
+
+fn kernelOpenPath(path String, flags u64, mode u64, &descriptor i32) i32 {
+    descriptor = -1
+    const name = kernelPath(path) else { return 36 }
+    var result isize = 0
+    // SAFETY: name is NUL-terminated.
+    unsafe {
+        result = syscall("openat", -100, name.address, flags | 524288, mode)
+    }
+    if result < 0 return kernelErrno(result)
+    descriptor = kernelInt(result)
+    0
+}
+
+fn kernelStatx(directory i32, path String, flags u64, facts kernelMemory) i32 {
+    const name = kernelPath(path) else { return 36 }
+    var result isize = 0
+    // SAFETY: name is NUL-terminated and facts holds a whole struct statx.
+    unsafe {
+        result = syscall("statx", directory, name.address, flags, 2047, facts.address)
+    }
+    kernelErrno(result)
+}
+
+fn kernelMakeDevice(major u64, minor u64) u64 {
+    ((major & 4294963200) << 32) | ((major & 4095) << 8) | ((minor & 4294967040) << 12) | (minor & 255)
+}
+
+fn kernelWriteAll(descriptor i32, memory kernelMemory, length u64) i32 {
+    var done u64 = 0
+    while done < length {
+        const put = spawnWrite(descriptor, kernelAt(memory, done), length - done)
+        if put < 0 return kernelErrno(put)
+        const wrote = u64.From(put) else { return 5 }
+        if wrote == 0 return 5
+        done += wrote
+    }
+    0
+}
+
+fn kernelReadFull(descriptor i32, memory kernelMemory, size u64, &count u64) i32 {
+    count = 0
+    var done u64 = 0
+    while done < size {
+        var got isize = 0
+        // SAFETY: the read lands inside memory from done for size - done bytes.
+        unsafe {
+            got = syscall("read", descriptor, kernelAt(memory, done), size - done)
+        }
+        if kernelErrno(got) == 4 continue
+        if got < 0 return kernelErrno(got)
+        if got == 0 break
+        const read = u64.From(got) else { return 5 }
+        done += read
+    }
+    count = done
+    0
+}
+
+fn mountNative(source String, target String, kind String, flags u64, data String) i32 {
+    const from = kernelPath(source) else { return 36 }
+    const to = kernelPath(target) else { return 36 }
+    const type = kernelPath(kind) else { return 36 }
+    const options = kernelPath(data) else { return 36 }
+    var result isize = 0
+    // SAFETY: every text is NUL-terminated; empty kind and data are passed as null.
+    unsafe {
+        if kind == "" && data == "" {
+            result = syscall("mount", from.address, to.address, 0, flags, 0)
+        }
+        if kind == "" && data != "" {
+            result = syscall("mount", from.address, to.address, 0, flags, options.address)
+        }
+        if kind != "" && data == "" {
+            result = syscall("mount", from.address, to.address, type.address, flags, 0)
+        }
+        if kind != "" && data != "" {
+            result = syscall("mount", from.address, to.address, type.address, flags, options.address)
+        }
+    }
+    kernelErrno(result)
+}
+
+fn unmountNative(target String, flags i32) i32 {
+    const name = kernelPath(target) else { return 36 }
+    var result isize = 0
+    // SAFETY: name is NUL-terminated.
+    unsafe {
+        result = syscall("umount2", name.address, flags)
+    }
+    kernelErrno(result)
+}
+
+fn syncNative() void {
+    // SAFETY: sync takes no arguments.
+    unsafe {
+        discard syscall("sync")
+    }
+}
+
+fn processorsNative() u64 {
+    const mask = kernelAllocate(1024)
+    var result isize = 0
+    // SAFETY: mask holds 1024 bytes, the size the kernel is told.
+    unsafe {
+        result = syscall("sched_getaffinity", 0, 1024, mask.address)
+    }
+    if result <= 0 return 1
+    const size = u64.From(result) else { return 1 }
+    var count u64 = 0
+    var at u64 = 0
+    while at < size {
+        var byte = u64.From(kernelPeek8(mask, at))
+        while byte != 0 {
+            count += byte & 1
+            byte = byte >> 1
+        }
+        at += 1
+    }
+    if count == 0 return 1
+    count
+}
+
+fn rebootNative(command u32) i32 {
+    const first u64 = 4276215469
+    const second u64 = 672274793
+    var result isize = 0
+    // SAFETY: reboot takes the magic numbers and a command.
+    unsafe {
+        result = syscall("reboot", first, second, command, 0)
+    }
+    kernelErrno(result)
+}
+
+fn makeNodeNative(path String, mode u32, major u32, minor u32) i32 {
+    const name = kernelPath(path) else { return 36 }
+    const device = kernelMakeDevice(u64.From(major), u64.From(minor))
+    if device > 4294967295 return 22
+    var result isize = 0
+    // SAFETY: name is NUL-terminated.
+    unsafe {
+        result = syscall("mknodat", -100, name.address, mode, device)
+    }
+    kernelErrno(result)
+}
+
+fn changeRootNative(path String) i32 {
+    const name = kernelPath(path) else { return 36 }
+    var result isize = 0
+    // SAFETY: name is NUL-terminated.
+    unsafe {
+        result = syscall("chroot", name.address)
+    }
+    kernelErrno(result)
+}
+
+fn changeDirectoryNative(path String) i32 {
+    const name = kernelPath(path) else { return 36 }
+    var result isize = 0
+    // SAFETY: name is NUL-terminated.
+    unsafe {
+        result = syscall("chdir", name.address)
+    }
+    kernelErrno(result)
+}
+
+fn standardStreamsNative(path String) i32 {
+    var descriptor i32 = -1
+    const failure = kernelOpenPath(path, 2, 0, &descriptor)
+    if failure != 0 return failure
+    var target i32 = 0
+    while target <= 2 {
+        if descriptor != target {
+            // SAFETY: dup3 takes only descriptors and flags.
+            unsafe {
+                discard syscall("dup3", descriptor, target, 0)
+            }
+        }
+        target += 1
+    }
+    if descriptor > 2 {
+        kernelClose(descriptor)
+    }
+    0
+}
+
+fn executeNative(path String, arguments String) i32 {
+    const program = kernelPath(path) else { return 36 }
+    const vector = spawnVectorFrom(arguments, 0)
+    const settings = spawnVectorFrom(Environment(), 0)
+    var result isize = 0
+    // SAFETY: program is NUL-terminated and both vectors end with a null entry.
+    unsafe {
+        result = syscall("execve", program.address, vector.items.address, settings.items.address)
+    }
+    kernelErrno(result)
+}
+
+fn changeModeNative(path String, mode u32) i32 {
+    const name = kernelPath(path) else { return 36 }
+    var result isize = 0
+    // SAFETY: name is NUL-terminated.
+    unsafe {
+        result = syscall("fchmodat", -100, name.address, mode, 0)
+    }
+    kernelErrno(result)
+}
+
+fn symbolicLinkNative(target String, path String) i32 {
+    const destination = kernelPath(target) else { return 36 }
+    const name = kernelPath(path) else { return 36 }
+    var result isize = 0
+    // SAFETY: both texts are NUL-terminated.
+    unsafe {
+        result = syscall("symlinkat", destination.address, -100, name.address)
+    }
+    kernelErrno(result)
+}
+
+fn hardLinkNative(source String, path String) i32 {
+    const origin = kernelPath(source) else { return 36 }
+    const name = kernelPath(path) else { return 36 }
+    var result isize = 0
+    // SAFETY: both texts are NUL-terminated.
+    unsafe {
+        result = syscall("linkat", -100, origin.address, -100, name.address, 0)
+    }
+    kernelErrno(result)
+}
+
+fn syncFileNative(path String) i32 {
+    var descriptor i32 = -1
+    const failure = kernelOpenPath(path, 0, 0, &descriptor)
+    if failure != 0 return failure
+    var result isize = 0
+    // SAFETY: fsync takes only a descriptor.
+    unsafe {
+        result = syscall("fsync", descriptor)
+    }
+    kernelClose(descriptor)
+    const code = kernelErrno(result)
+    if code == 22 || code == 95 return 0
+    code
+}
+
+fn kernelReleaseNative() String {
+    kernelUname(2)
+}
+
+fn machineNative() String {
+    kernelUname(4)
+}
+
+fn kernelNameNative() String {
+    kernelUname(0)
+}
+
+fn kernelVersionNative() String {
+    kernelUname(3)
+}
+
+fn hostNameNative() String {
+    kernelUname(1)
+}
+
+fn setHostNameNative(name String) i32 {
+    const data = bytes.FromText(name)
+    const length = data.Len() else { return 22 }
+    const held = kernelAllocate(length + 1)
+    const copied = kernelCopyIn(held, 0, data) else { return 22 }
+    discard copied
+    var result isize = 0
+    // SAFETY: held holds length bytes of the name.
+    unsafe {
+        result = syscall("sethostname", held.address, length)
+    }
+    kernelErrno(result)
+}
+
+fn invokedAsNative() String {
+    var descriptor i32 = -1
+    if kernelOpenPath("/proc/self/cmdline", 0, 0, &descriptor) != 0 return invokedByAuxiliary()
+    const line = kernelAllocate(4097)
+    var count u64 = 0
+    const failure = kernelReadFull(descriptor, line, 4096, &count)
+    kernelClose(descriptor)
+    if failure != 0 || count == 0 return invokedByAuxiliary()
+    var length u64 = 0
+    while length < count && kernelPeek8(line, length) != 0 {
+        length += 1
+    }
+    kernelAscii(line, 0, length)
+}
+
+extern c fn auxiliaryNative(kind u64) u64 as getauxval
+
+fn invokedByAuxiliary() String {
+    const address = auxiliaryNative(31)
+    if address == 0 return ""
+    const slot = kernelAllocate(8)
+    kernelPoke64(slot, 0, address)
+    const copy = kernelAllocate(4097)
+    var length u64 = 0
+    // SAFETY: AT_EXECFN points at the NUL-terminated name the program was run by.
+    unsafe {
+        const name = *pointerCast<**u8>(kernelAt(slot, 0))
+        while length < 4096 && *(name + usize.From(length)) != 0 {
+            kernelPoke8(copy, length, *(name + usize.From(length)))
+            length += 1
+        }
+    }
+    kernelAscii(copy, 0, length)
+}
+
+fn sameContentNative(first String, second String, &same i32) i32 {
+    same = 0
+    var left i32 = -1
+    var right i32 = -1
+    var failure = kernelOpenPath(first, 0, 0, &left)
+    if failure != 0 return failure
+    failure = kernelOpenPath(second, 0, 0, &right)
+    if failure != 0 {
+        kernelClose(left)
+        return failure
+    }
+    const one = kernelAllocate(32768)
+    const two = kernelAllocate(32768)
+    var equal i32 = 0
+    while true {
+        var got u64 = 0
+        var other u64 = 0
+        failure = kernelReadFull(left, one, 32768, &got)
+        if failure == 0 {
+            failure = kernelReadFull(right, two, 32768, &other)
+        }
+        if failure != 0 break
+        if got != other break
+        var at u64 = 0
+        var differ = false
+        while at < got {
+            if kernelPeek8(one, at) != kernelPeek8(two, at) {
+                differ = true
+                break
+            }
+            at += 1
+        }
+        if differ break
+        if got == 0 {
+            equal = 1
+            break
+        }
+    }
+    kernelClose(left)
+    kernelClose(right)
+    same = equal
+    failure
+}
+
+fn copySomeNative(from i32, to i32, limit u64, &count u64) i32 {
+    count = 0
+    const block = kernelAllocate(65536)
+    var moved u64 = 0
+    while moved < limit {
+        var want = limit - moved
+        if want > 65536 {
+            want = 65536
+        }
+        var got isize = 0
+        // SAFETY: block holds 65536 bytes and want is no more.
+        unsafe {
+            got = syscall("read", from, block.address, want)
+        }
+        if kernelErrno(got) == 4 continue
+        if got < 0 {
+            count = moved
+            return kernelErrno(got)
+        }
+        if got == 0 break
+        const read = u64.From(got) else { return 5 }
+        const failure = kernelWriteAll(to, block, read)
+        if failure != 0 {
+            count = moved
+            return failure
+        }
+        moved += read
+    }
+    count = moved
+    0
+}
+
+fn syncDescriptorNative(descriptor i32) i32 {
+    var result isize = 0
+    // SAFETY: fsync takes only a descriptor.
+    unsafe {
+        result = syscall("fsync", descriptor)
+    }
+    kernelErrno(result)
+}
+
+fn duplicateDescriptorNative(descriptor i32, &copy i32) i32 {
+    copy = -1
+    const result = spawnDuplicate(descriptor, 3)
+    if result < 0 return kernelErrno(result)
+    copy = kernelInt(result)
+    0
+}
+
+fn removeEmptyDirectoryNative(path String) i32 {
+    const name = kernelPath(path) else { return 36 }
+    var result isize = 0
+    // SAFETY: name is NUL-terminated.
+    unsafe {
+        result = syscall("unlinkat", -100, name.address, 512)
+    }
+    kernelErrno(result)
+}
+
+fn copyFileNative(from String, to String, mode u32) i32 {
+    var input i32 = -1
+    var output i32 = -1
+    var failure = kernelOpenPath(from, 0, 0, &input)
+    if failure != 0 return failure
+    failure = kernelOpenPath(to, 577, 384, &output)
+    if failure != 0 {
+        kernelClose(input)
+        return failure
+    }
+    const block = kernelAllocate(65536)
+    while failure == 0 {
+        var got isize = 0
+        // SAFETY: block holds 65536 bytes.
+        unsafe {
+            got = syscall("read", input, block.address, 65536)
+        }
+        if kernelErrno(got) == 4 continue
+        if got < 0 {
+            failure = kernelErrno(got)
+        }
+        if got <= 0 break
+        const read = u64.From(got) else { return 5 }
+        failure = kernelWriteAll(output, block, read)
+    }
+    var result isize = 0
+    if failure == 0 {
+        // SAFETY: fchmod takes only a descriptor and a mode.
+        unsafe {
+            result = syscall("fchmod", output, mode)
+        }
+        failure = kernelErrno(result)
+    }
+    kernelClose(input)
+    // SAFETY: close takes only a descriptor.
+    unsafe {
+        result = syscall("close", output)
+    }
+    if failure == 0 {
+        failure = kernelErrno(result)
+    }
+    failure
+}
+
+fn utcTimeNative(
+    seconds i64,
+    &year i64,
+    &month i64,
+    &day i64,
+    &hour i64,
+    &minute i64,
+    &second i64,
+    &weekday i64
+) i32 {
+    const days = zoneFloorDivide(seconds, 86400)
+    const within = seconds - days * 86400
+    var civilYear i64 = 0
+    var civilMonth i64 = 0
+    var civilDay i64 = 0
+    zoneCivil(days, &civilYear, &civilMonth, &civilDay)
+    if civilYear - 1900 > 2147483647 || civilYear - 1900 < -2147483648 return 75
+    year = civilYear
+    month = civilMonth
+    day = civilDay
+    hour = within / 3600
+    minute = (within % 3600) / 60
+    second = within % 60
+    weekday = zoneFloorModulo(days + 4, 7)
+    0
+}
+
+fn kernelInt32Of(value i64) i64 {
+    const bits = zoneFloorModulo(value, 4294967296)
+    if bits > 2147483647 return bits - 4294967296
+    bits
+}
+
+fn utcStampNative(year i64, month i64, day i64, hour i64, minute i64, second i64, &seconds i64) i32 {
+    const fullYear = kernelInt32Of(year - 1900) + 1900
+    const monthIndex = kernelInt32Of(month - 1)
+    const normalYear = fullYear + zoneFloorDivide(monthIndex, 12)
+    const normalMonth = zoneFloorModulo(monthIndex, 12) + 1
+    const days = zoneDaysFromCivil(normalYear, normalMonth, 1) + kernelInt32Of(day) - 1
+    seconds = days * 86400 + kernelInt32Of(hour) * 3600 + kernelInt32Of(minute) * 60 + kernelInt32Of(second)
+    0
+}
+
+fn setClockNative(seconds i64, nanoseconds i64) i32 {
+    const moment = kernelAllocate(16)
+    zonePokeSigned(moment, 0, seconds)
+    zonePokeSigned(moment, 8, nanoseconds)
+    var result isize = 0
+    // SAFETY: moment holds one struct timespec.
+    unsafe {
+        result = syscall("clock_settime", 0, moment.address)
+    }
+    kernelErrno(result)
+}
+
+fn clockMicrosecondsNative() u64 {
+    const moment = kernelAllocate(16)
+    var result isize = 0
+    // SAFETY: moment holds one struct timespec.
+    unsafe {
+        result = syscall("clock_gettime", 0, moment.address)
+    }
+    if result != 0 return 0
+    const whole = zonePeekSigned(moment, 0)
+    if whole < 0 return 0
+    const seconds = u64.From(whole) else { return 0 }
+    seconds * 1000000 + kernelPeek64(moment, 8) / 1000
+}
+
+fn reloadZoneNative() void {
+    discard zoneNameNative(0)
+}
+
+fn kernelLogNative(limit u64) String {
+    var result isize = 0
+    // SAFETY: SYSLOG_ACTION_SIZE_BUFFER takes no memory.
+    unsafe {
+        result = syscall("syslog", 10, 0, 0)
+    }
+    if result <= 0 return ""
+    const total = u64.From(result) else { return "" }
+    const buffer = kernelAllocate(total)
+    // SAFETY: buffer holds total bytes, the size the kernel is told.
+    unsafe {
+        result = syscall("syslog", 3, buffer.address, total)
+    }
+    if result <= 0 return ""
+    const length = u64.From(result) else { return "" }
+    var start u64 = 0
+    if length > limit {
+        start = length - limit
+    }
+    kernelAscii(buffer, start, length - start)
+}
+
+fn userNative() u32 {
+    var result isize = 0
+    // SAFETY: getuid takes no arguments.
+    unsafe {
+        result = syscall("getuid")
+    }
+    kernelBits32(kernelInt(result))
+}
+
+fn effectiveUserNative() u32 {
+    var result isize = 0
+    // SAFETY: geteuid takes no arguments.
+    unsafe {
+        result = syscall("geteuid")
+    }
+    kernelBits32(kernelInt(result))
+}
+
+fn processNative() u32 {
+    var result isize = 0
+    // SAFETY: getpid takes no arguments.
+    unsafe {
+        result = syscall("getpid")
+    }
+    kernelBits32(kernelInt(result))
+}
+
+fn pauseNative(milliseconds u64) void {
+    const wait = kernelAllocate(16)
+    kernelPoke64(wait, 0, milliseconds / 1000)
+    kernelPoke64(wait, 8, (milliseconds % 1000) * 1000000)
+    var result isize = -4
+    while kernelErrno(result) == 4 {
+        // SAFETY: wait holds one struct timespec, read and rewritten with what is left.
+        unsafe {
+            result = syscall("clock_nanosleep", 0, 0, wait.address, wait.address)
+        }
+    }
+}
+
+fn runAttachedNative(path String, arguments String) i32 {
+    const checked = kernelPath(path) else { return -36 }
+    discard checked
+    const prepared = spawnSimple(path, arguments, Environment()) else error { return 0 - error }
+    var plan = prepared
+    plan.input = 0
+    plan.output = 1
+    plan.errors = 2
+    var child i32 = 0
+    var fromChild = false
+    const failure = spawnStart(plan, &child, &fromChild)
+    if failure != 0 {
+        if fromChild return 127
+        return 0 - failure
+    }
+    var ended i32 = 0
+    var code i32 = 0
+    var signal i32 = 0
+    const waited = spawnWait(child, true, &ended, &code, &signal)
+    if waited != 0 return 0 - waited
+    if signal != 0 return 128 + signal
+    code
+}
+
+fn runFedNative(
+    path String,
+    arguments String,
+    input *const u8,
+    inputLength u64,
+    limit u64,
+    &count u64,
+    &exitStatus i32,
+    &status i32
+) *u8 {
+    count = 0
+    exitStatus = 0
+    status = 0
+    if inputLength > 4096 {
+        status = 22
+        return kernelNull()
+    }
+    const prepared = spawnSimple(path, arguments, Environment()) else error {
+        status = 22
+        return kernelNull()
+    }
+    var plan = prepared
+    var feedRead i32 = -1
+    var feedWrite i32 = -1
+    var collectRead i32 = -1
+    var collectWrite i32 = -1
+    var failure = spawnPipe(&feedRead, &feedWrite)
+    if failure == 0 {
+        failure = spawnPipe(&collectRead, &collectWrite)
+    }
+    if failure != 0 {
+        toolCloseAll(feedRead, feedWrite, collectRead, collectWrite, -1, -1)
+        status = failure
+        return kernelNull()
+    }
+    plan.input = feedRead
+    plan.output = collectWrite
+    plan.errors = collectWrite
+    var child i32 = 0
+    var fromChild = false
+    failure = spawnStart(plan, &child, &fromChild)
+    kernelClose(feedRead)
+    kernelClose(collectWrite)
+    const wanted u64 = if limit > 0 { limit } else { 1 }
+    var buffer = kernelNull()
+    // SAFETY: malloc returns wanted bytes or null, and null is refused before use.
+    unsafe {
+        buffer = pointerCast<*u8>(allocateNative(usize.From(wanted)))
+    }
+    if isNull(buffer) {
+        panic("out of memory")
+    }
+    if failure != 0 {
+        toolCloseAll(feedWrite, collectRead, -1, -1, -1, -1)
+        if fromChild {
+            exitStatus = 127
+            return buffer
+        }
+        // SAFETY: buffer came from malloc and is not handed out.
+        unsafe {
+            releaseRawNative(pointerCast<*void>(buffer))
+        }
+        status = failure
+        return kernelNull()
+    }
+    var done u64 = 0
+    while done < inputLength {
+        var put isize = 0
+        // SAFETY: the caller hands inputLength readable bytes.
+        unsafe {
+            put = syscall("write", feedWrite, input + usize.From(done), inputLength - done)
+        }
+        if kernelErrno(put) == 4 continue
+        if put <= 0 break
+        const wrote = u64.From(put) else { break }
+        done += wrote
+    }
+    kernelClose(feedWrite)
+    const spill = kernelAllocate(4096)
+    var kept u64 = 0
+    while true {
+        var got isize = 0
+        // SAFETY: the read lands inside buffer from kept, or inside spill.
+        unsafe {
+            if kept < limit {
+                got = syscall("read", collectRead, buffer + usize.From(kept), limit - kept)
+            } else {
+                got = syscall("read", collectRead, spill.address, 4096)
+            }
+        }
+        if kernelErrno(got) == 4 continue
+        if got <= 0 break
+        if kept < limit {
+            const read = u64.From(got) else { break }
+            kept += read
+        }
+    }
+    kernelClose(collectRead)
+    var ended i32 = 0
+    var code i32 = 0
+    var signal i32 = 0
+    const waited = spawnWait(child, true, &ended, &code, &signal)
+    if waited != 0 {
+        // SAFETY: buffer came from malloc and is not handed out.
+        unsafe {
+            releaseRawNative(pointerCast<*void>(buffer))
+        }
+        status = waited
+        return kernelNull()
+    }
+    count = kept
+    exitStatus = if signal != 0 { 128 + signal } else { code }
+    buffer
+}
+
+fn kernelStatfs(path String, facts kernelMemory) i32 {
+    const name = kernelPath(path) else { return 36 }
+    var result isize = 0
+    // SAFETY: name is NUL-terminated and facts holds a whole struct statfs.
+    unsafe {
+        result = syscall("statfs", name.address, facts.address)
+    }
+    kernelErrno(result)
+}
+
+fn freeSpaceNative(path String, &free u64) i32 {
+    const facts = kernelAllocate(120)
+    const failure = kernelStatfs(path, facts)
+    if failure != 0 return failure
+    free = kernelPeek64(facts, 32) * kernelPeek64(facts, 8)
+    0
+}
+
+fn filesystemMagicNative(path String, &magic u64) i32 {
+    const facts = kernelAllocate(120)
+    const failure = kernelStatfs(path, facts)
+    if failure != 0 return failure
+    magic = kernelPeek64(facts, 0)
+    0
+}
+
+fn kernelChangeOwner(path String, user i64, group i64, flags u64) i32 {
+    const name = kernelPath(path) else { return 36 }
+    var result isize = 0
+    // SAFETY: name is NUL-terminated.
+    unsafe {
+        result = syscall("fchownat", -100, name.address, user, group, flags)
+    }
+    kernelErrno(result)
+}
+
+fn changeOwnerNative(path String, user i64, group i64) i32 {
+    kernelChangeOwner(path, user, group, 0)
+}
+
+fn changeLinkOwnerNative(path String, user i64, group i64) i32 {
+    kernelChangeOwner(path, user, group, 256)
+}
+
+fn ownerNative(path String, &user u32, &group u32) i32 {
+    const facts = kernelAllocate(256)
+    const failure = kernelStatx(-100, path, 0, facts)
+    if failure != 0 return failure
+    user = kernelPeek32(facts, 20)
+    group = kernelPeek32(facts, 24)
+    0
+}
+
+fn peerUserNative(handle u64, &user u32) i32 {
+    if handle == 0 return 9
+    const slot = kernelAllocate(8)
+    kernelPoke64(slot, 0, handle)
+    var descriptor i32 = -1
+    // SAFETY: the handle is the runtime's connection, whose first member is the socket.
+    unsafe {
+        descriptor = *pointerCast<*i32>(*pointerCast<**u8>(kernelAt(slot, 0)))
+    }
+    const peer = kernelAllocate(12)
+    const length = kernelAllocate(4)
+    kernelPoke32(length, 0, 12)
+    var result isize = 0
+    // SAFETY: peer holds a struct ucred and length says so.
+    unsafe {
+        result = syscall("getsockopt", descriptor, 1, 17, peer.address, length.address)
+    }
+    if result != 0 return kernelErrno(result)
+    user = kernelPeek32(peer, 4)
+    0
+}
+
+fn loadModuleNative(path String, parameters String) i32 {
+    const options = kernelPath(parameters) else { return 36 }
+    var descriptor i32 = -1
+    const failure = kernelOpenPath(path, 0, 0, &descriptor)
+    if failure != 0 return failure
+    var result isize = 0
+    // SAFETY: options is NUL-terminated.
+    unsafe {
+        result = syscall("finit_module", descriptor, options.address, 0)
+    }
+    kernelClose(descriptor)
+    kernelErrno(result)
+}
+
+fn statusNative(path String, follow i32, &mode u32, &size u64, &device u64, &major u32, &minor u32) i32 {
+    const facts = kernelAllocate(256)
+    const flags u64 = if follow != 0 { 0 } else { 256 }
+    const failure = kernelStatx(-100, path, flags, facts)
+    if failure != 0 return failure
+    mode = u32.From(kernelPeek16(facts, 28))
+    size = kernelPeek64(facts, 40)
+    device = kernelMakeDevice(u64.From(kernelPeek32(facts, 136)), u64.From(kernelPeek32(facts, 140)))
+    major = kernelPeek32(facts, 128)
+    minor = kernelPeek32(facts, 132)
+    0
+}
+
+fn fileNumberNative(path String, &number u64) i32 {
+    const facts = kernelAllocate(256)
+    const failure = kernelStatx(-100, path, 0, facts)
+    if failure != 0 return failure
+    number = kernelPeek64(facts, 32)
+    0
+}
+
+fn kernelReadLink(path String, &code i32) String {
+    code = 0
+    const name = kernelPath(path) else {
+        code = 36
+        return ""
+    }
+    const target = kernelAllocate(4096)
+    var result isize = 0
+    // SAFETY: name is NUL-terminated and target holds 4096 bytes.
+    unsafe {
+        result = syscall("readlinkat", -100, name.address, target.address, 4096)
+    }
+    if result < 0 {
+        code = kernelErrno(result)
+        return ""
+    }
+    const length = u64.From(result) else { return "" }
+    if length >= 4096 {
+        code = 36
+        return ""
+    }
+    kernelAscii(target, 0, length)
+}
+
+fn readLinkNative(path String, &code i32) String {
+    var failure i32 = 0
+    const target = kernelReadLink(path, &failure)
+    code = failure
+    target
+}
+
+fn kernelParentOf(path String) String {
+    var at = text.ByteLen(path)
+    while at > 0 {
+        const byte = text.ByteAt(path, at - 1) else { return "" }
+        if byte == 47 {
+            const parent = text.Slice(path, 0, at - 1) else { return "" }
+            return parent
+        }
+        at -= 1
+    }
+    ""
+}
+
+fn resolvePathNative(path String, &code i32) String {
+    code = 0
+    const checked = kernelPath(path) else {
+        code = 36
+        return ""
+    }
+    discard checked
+    if path == "" {
+        code = 2
+        return ""
+    }
+    var resolved = ""
+    if !text.StartsWith(path, "/") {
+        const place = kernelAllocate(4097)
+        var result isize = 0
+        // SAFETY: place holds 4097 bytes and the kernel is told 4096.
+        unsafe {
+            result = syscall("getcwd", place.address, 4096)
+        }
+        if result < 0 {
+            code = kernelErrno(result)
+            return ""
+        }
+        resolved = kernelText(place, 0, 4096)
+        if resolved == "/" {
+            resolved = ""
+        }
+    }
+    var pending = text.Copy(path)
+    var links u64 = 0
+    const facts = kernelAllocate(256)
+    while pending != "" {
+        var part = text.Copy(pending)
+        var rest = ""
+        var slashAfter = false
+        match text.Find(pending, "/") {
+            Some(at): {
+                const before = text.Slice(pending, 0, at) else { return "" }
+                const after = text.Slice(pending, at + 1, text.ByteLen(pending)) else { return "" }
+                part = before
+                rest = after
+                slashAfter = true
+            }
+            None: {}
+        }
+        pending = rest
+        if part == "" || part == "." continue
+        if part == ".." {
+            resolved = kernelParentOf(resolved)
+            continue
+        }
+        const candidate = resolved + "/" + part
+        const failure = kernelStatx(-100, candidate, 256, facts)
+        if failure != 0 {
+            code = failure
+            return ""
+        }
+        const kind = kernelPeek16(facts, 28) & 61440
+        if kind == 40960 {
+            links += 1
+            if links > 40 {
+                code = 40
+                return ""
+            }
+            var linkFailure i32 = 0
+            const target = kernelReadLink(candidate, &linkFailure)
+            if linkFailure != 0 {
+                code = linkFailure
+                return ""
+            }
+            if text.StartsWith(target, "/") {
+                resolved = ""
+            }
+            if slashAfter {
+                pending = target + "/" + pending
+            } else {
+                pending = target
+            }
+            continue
+        }
+        if slashAfter && kind != 16384 {
+            code = 20
+            return ""
+        }
+        resolved = candidate
+    }
+    if resolved == "" return "/"
+    kernelAscii(kernelPathMemory(resolved), 0, text.ByteLen(resolved))
+}
+
+fn kernelPathMemory(value String) kernelMemory {
+    const memory = kernelPath(value) else { return kernelAllocate(1) }
+    memory
+}
+
+fn subdirectoriesNative(path String, &code i32) String {
+    code = 0
+    var directory i32 = -1
+    const failure = kernelOpenPath(path, u64.From(kernelPositive(DirectoryFlag())), 0, &directory)
+    if failure != 0 {
+        code = failure
+        return ""
+    }
+    const block = kernelAllocate(32768)
+    const facts = kernelAllocate(256)
+    var names = ""
+    while true {
+        var got isize = 0
+        // SAFETY: block holds 32768 bytes, the size the kernel is told.
+        unsafe {
+            got = syscall("getdents64", directory, block.address, 32768)
+        }
+        if kernelErrno(got) == 4 continue
+        if got < 0 {
+            kernelClose(directory)
+            code = kernelErrno(got)
+            return ""
+        }
+        if got == 0 break
+        const size = u64.From(got) else { break }
+        var at u64 = 0
+        while at + 19 <= size {
+            const length = u64.From(kernelPeek16(block, at + 16))
+            if length == 0 break
+            var end = at + 19
+            while end < at + length && kernelPeek8(block, end) != 0 {
+                end += 1
+            }
+            const nameLength = end - at - 19
+            var directoryLike = kernelPeek8(block, at + 18) == 4
+            const unknown = kernelPeek8(block, at + 18) == 0
+            const valid = toolValid(block, at + 19, nameLength)
+            if valid {
+                const raw = kernelCopyOut(block, at + 19, nameLength)
+                const child = raw.Text() else { return "" }
+                if child != "." && child != ".." {
+                    if unknown {
+                        directoryLike = kernelStatx(directory, child, 256, facts) == 0 &&
+                            (kernelPeek16(facts, 28) & 61440) == 16384
+                    }
+                    if directoryLike {
+                        names = names + child + "\0"
+                    }
+                }
+            }
+            at += length
+        }
+    }
+    kernelClose(directory)
+    names
+}
+
+fn kernelPositive(value i32) u32 {
+    const positive = u32.From(value) else { return 0 }
+    positive
+}
+
+fn toolValid(memory kernelMemory, start u64, length u64) bool {
+    const copy = kernelAllocate(length + 1)
+    var at u64 = 0
+    while at < length {
+        kernelPoke8(copy, at, kernelPeek8(memory, start + at))
+        at += 1
+    }
+    at = 0
+    while at < length {
+        const width = toolRune(copy, at, length)
+        if width == 0 return false
+        at += width
+    }
+    true
+}
+
+fn openNative(path String, flags i32, &descriptor i32) i32 {
+    const wide = i64.From(flags)
+    const bits = u64.From(wide & 4294967295) else { return 22 }
+    var opened i32 = -1
+    const failure = kernelOpenPath(path, bits, 0, &opened)
+    descriptor = opened
+    failure
+}
+
+fn closeNative(descriptor i32) void {
+    kernelClose(descriptor)
+}
+
+fn controlNative(descriptor i32, request u64, argument *u8) i32 {
+    var result isize = 0
+    // SAFETY: the caller hands the argument the request expects.
+    unsafe {
+        result = syscall("ioctl", descriptor, request, argument)
+    }
+    kernelErrno(result)
+}
+
+fn controlValueNative(descriptor i32, request u64, value u64, &result i64) i32 {
+    var answer isize = 0
+    // SAFETY: this request takes an integer argument.
+    unsafe {
+        answer = syscall("ioctl", descriptor, request, value)
+    }
+    if answer < 0 return kernelErrno(answer)
+    result = i64.From(answer)
+    0
+}
+
+fn bufferNative(size u64) *u8 {
+    const wanted u64 = if size > 0 { size } else { 1 }
+    var buffer = kernelNull()
+    // SAFETY: malloc returns wanted bytes or null, and null is refused before use.
+    unsafe {
+        buffer = pointerCast<*u8>(allocateNative(usize.From(wanted)))
+        if isNull(buffer) {
+            panic("out of memory")
+        }
+        var at u64 = 0
+        while at < wanted {
+            *(buffer + usize.From(at)) = 0
+            at += 1
+        }
+    }
+    buffer
+}
+
+fn releaseNative(buffer *u8) void {
+    // SAFETY: the buffer came from malloc in this package.
+    unsafe {
+        releaseRawNative(pointerCast<*void>(buffer))
+    }
+}
+
+fn readRangeNative(path String, offset u64, length u64, &count u64, &status i32) *u8 {
+    count = 0
+    status = 0
+    var descriptor i32 = -1
+    const failure = kernelOpenPath(path, 0, 0, &descriptor)
+    if failure != 0 {
+        status = failure
+        return kernelNull()
+    }
+    const buffer = bufferNative(length)
+    var done u64 = 0
+    var problem i32 = 0
+    while done < length {
+        var got isize = 0
+        // SAFETY: the read lands inside buffer from done for length - done bytes.
+        unsafe {
+            got = syscall("pread64", descriptor, buffer + usize.From(done), length - done, offset + done)
+        }
+        if kernelErrno(got) == 4 continue
+        if got < 0 {
+            problem = kernelErrno(got)
+            break
+        }
+        if got == 0 break
+        const read = u64.From(got) else { break }
+        done += read
+    }
+    kernelClose(descriptor)
+    if problem != 0 {
+        releaseNative(buffer)
+        status = problem
+        return kernelNull()
+    }
+    count = done
+    buffer
+}
+
+fn writeWholeNative(path String, data *const u8, length u64) i32 {
+    var descriptor i32 = -1
+    var failure = kernelOpenPath(path, 65, 420, &descriptor)
+    if failure != 0 return failure
+    var written isize = 0
+    // SAFETY: the caller hands length readable bytes.
+    unsafe {
+        written = syscall("write", descriptor, data, length)
+    }
+    if written < 0 {
+        failure = kernelErrno(written)
+    } else {
+        const wrote = u64.From(written) else { return 5 }
+        if wrote != length {
+            failure = 5
+        }
+    }
+    var closed isize = 0
+    // SAFETY: close takes only a descriptor.
+    unsafe {
+        closed = syscall("close", descriptor)
+    }
+    if failure == 0 {
+        failure = kernelErrno(closed)
+    }
+    failure
+}
+
+fn writeRangeNative(path String, offset u64, data *const u8, length u64) i32 {
+    var descriptor i32 = -1
+    var failure = kernelOpenPath(path, 65, 420, &descriptor)
+    if failure != 0 return failure
+    var done u64 = 0
+    while done < length && failure == 0 {
+        var written isize = 0
+        // SAFETY: the caller hands length readable bytes.
+        unsafe {
+            written = syscall("pwrite64", descriptor, data + usize.From(done), length - done, offset + done)
+        }
+        if kernelErrno(written) == 4 continue
+        if written < 0 {
+            failure = kernelErrno(written)
+        }
+        if written == 0 {
+            failure = 5
+        }
+        if written > 0 {
+            const wrote = u64.From(written) else { return 5 }
+            done += wrote
+        }
+    }
+    var closed isize = 0
+    // SAFETY: close takes only a descriptor.
+    unsafe {
+        closed = syscall("close", descriptor)
+    }
+    if failure == 0 {
+        failure = kernelErrno(closed)
+    }
+    failure
+}
+
+fn clearImmutableNative(path String) i32 {
+    var descriptor i32 = -1
+    const failure = kernelOpenPath(path, 0, 0, &descriptor)
+    if failure != 0 return failure
+    const flags = kernelAllocate(8)
+    var result isize = 0
+    // SAFETY: flags holds the attribute word both requests use.
+    unsafe {
+        result = syscall("ioctl", descriptor, kernelRequest(2148034049), flags.address)
+    }
+    if result == 0 {
+        kernelPoke32(flags, 0, kernelPeek32(flags, 0) & 4294967279)
+        // SAFETY: flags holds the attribute word both requests use.
+        unsafe {
+            discard syscall("ioctl", descriptor, kernelRequest(1074292226), flags.address)
+        }
+    }
+    kernelClose(descriptor)
+    0
+}
+
+fn nvmeHealthNative(path String, &status i32) *u8 {
+    status = 0
+    var descriptor i32 = -1
+    const failure = kernelOpenPath(path, 0, 0, &descriptor)
+    if failure != 0 {
+        status = failure
+        return kernelNull()
+    }
+    const buffer = bufferNative(512)
+    const command = kernelAllocate(72)
+    kernelPoke8(command, 0, 2)
+    kernelPoke32(command, 4, 4294967295)
+    // SAFETY: buffer holds the 512 bytes the command describes.
+    unsafe {
+        *pointerCast<**u8>(kernelAt(command, 24)) = buffer
+    }
+    kernelPoke32(command, 36, 512)
+    kernelPoke32(command, 40, 8323074)
+    kernelPoke32(command, 64, 2000)
+    var result isize = 0
+    // SAFETY: command holds a whole struct nvme_admin_cmd.
+    unsafe {
+        result = syscall("ioctl", descriptor, kernelRequest(3225964097), command.address)
+    }
+    kernelClose(descriptor)
+    if result < 0 {
+        releaseNative(buffer)
+        status = kernelErrno(result)
+        return kernelNull()
+    }
+    buffer
+}
+
+fn kernelNull() *u8 {
+    // SAFETY: a null pointer is only compared and handed back, never read.
+    unsafe {
+        return null<*u8>()
+    }
+}
+
+fn kernelRequest(value u64) u64 {
+    value
+}

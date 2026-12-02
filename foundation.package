@@ -6,7 +6,6 @@ fcs strict
 source src
 test_source tests
 native_source native/signals.c target linux
-native_source native/system.c target linux
 native_source native/environment.c target linux
 foreign c linux-native 0.1.23 path native abi c/v1
 dependency texts ^0.1.8 registry foundation

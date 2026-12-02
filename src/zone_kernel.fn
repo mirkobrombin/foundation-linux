@@ -536,3 +536,87 @@ fn zoneStampIn(
     const first = zoneOffsetIn(data, rule, local - guess)
     local - first
 }
+
+fn zoneAbbreviation(data bytes.Bytes, entry u64) String {
+    const length = data.Len() else { return "" }
+    var header u64 = 0
+    var width u64 = 4
+    if kernelByteAt(data, 4) >= 50 {
+        header = 44 + zoneBlockSize(data, 0, 4)
+        width = 8
+    }
+    const times = zoneCount(data, header + 32)
+    const types = zoneCount(data, header + 36)
+    const characters = zoneCount(data, header + 40)
+    const chars = header + 44 + times * width + times + types * 6
+    const index = kernelByteAt(data, entry + 5)
+    if index >= characters return ""
+    var end = chars + index
+    while end < chars + characters && end < length && kernelByteAt(data, end) != 0 {
+        end += 1
+    }
+    kernelBytesText(data, chars + index, end)
+}
+
+fn zoneRuleNameAt(data bytes.Bytes, length u64, start u64, &next u64) String {
+    next = start
+    if start >= length return ""
+    if kernelByteAt(data, start) == 60 {
+        var end = start + 1
+        while end < length && kernelByteAt(data, end) != 62 {
+            end += 1
+        }
+        next = end + 1
+        return kernelBytesText(data, start + 1, end)
+    }
+    var end = start
+    while end < length {
+        const byte = kernelByteAt(data, end)
+        const letter = (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
+        if !letter break
+        end += 1
+    }
+    next = end
+    kernelBytesText(data, start, end)
+}
+
+fn zoneRuleName(value String, moment i64) String {
+    const data = bytes.FromText(value)
+    const length = data.Len() else { return "" }
+    var at u64 = 0
+    const standard = zoneRuleNameAt(data, length, 0, &at)
+    while at < length {
+        const byte = kernelByteAt(data, at)
+        const offsetLike = byte == 43 || byte == 45 || byte == 58 || (byte >= 48 && byte <= 57)
+        if !offsetLike break
+        at += 1
+    }
+    var after u64 = 0
+    const daylight = zoneRuleNameAt(data, length, at, &after)
+    if daylight == "" return standard
+    match zoneParseRule(value) {
+        None: {
+            return standard
+        }
+        Some(rule): {
+            if rule.hasDaylight && rule.daylight != rule.standard && zoneRuleOnly(value, moment) == rule.daylight {
+                return daylight
+            }
+            return standard
+        }
+    }
+}
+
+fn zoneNameNative(seconds i64) String {
+    var rule = ""
+    const data = zoneSource(&rule)
+    var footer = ""
+    const entry = zoneEntry(data, seconds, &footer)
+    if entry != 0 return zoneAbbreviation(data, entry)
+    var posix = footer
+    if posix == "" {
+        posix = rule
+    }
+    if posix == "" return "UTC"
+    zoneRuleName(posix, seconds)
+}

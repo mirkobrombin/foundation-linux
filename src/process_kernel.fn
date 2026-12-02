@@ -143,13 +143,15 @@ fn processStartNative(
     plan.passed = descriptors
     plan.passedCount = passedCount
     plan.listenAt = listenAt
+    plan.closeOthers = true
     plan.hasNice = kernelNumberAt(numbers, 0) != 0
     plan.nice = kernelNumberAt(numbers, 1)
     plan.policy = kernelNumberAt(numbers, 2)
     plan.priority = kernelNumberAt(numbers, 3)
     plan.ioPriority = kernelNumberAt(numbers, 4)
     var started i32 = 0
-    const failure = spawnStart(plan, &started)
+    var fromChild = false
+    const failure = spawnStart(plan, &started, &fromChild)
     process = started
     failure
 }
