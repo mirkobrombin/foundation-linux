@@ -1,13 +1,7 @@
 package linux
 
-extern c fn holdTerminationNative() i32 as linux_hold_termination
-
 @blocking
 extern c fn waitTerminationNative() i32 as linux_wait_termination
-
-extern c fn raiseTerminationNative() i32 as linux_raise_termination
-
-extern c fn ignoreBrokenPipesNative() i32 as linux_ignore_broken_pipes
 
 // Keeps SIGTERM and SIGINT from ending the process until a task waits for
 // them.
@@ -15,7 +9,14 @@ extern c fn ignoreBrokenPipesNative() i32 as linux_ignore_broken_pipes
 // Call it at the start of `main`, before the first `spawn`: threads created
 // later inherit the blocked signals, so only `WaitTermination` sees them.
 fn HoldTermination() bool {
-    holdTerminationNative() == 0
+    const set = kernelAllocate(8)
+    kernelPoke64(set, 0, 16386)
+    var result isize = 0
+    // SAFETY: set holds one kernel signal mask.
+    unsafe {
+        result = syscall("rt_sigprocmask", 0, set.address, 0, 8)
+    }
+    result == 0
 }
 
 // Waits until the process is asked to end and returns the signal number.
@@ -28,12 +29,25 @@ task WaitTermination() i32 {
 
 // Asks this process to end, waking a pending `WaitTermination`.
 fn RequestTermination() bool {
-    raiseTerminationNative() == 0
+    var result isize = 0
+    // SAFETY: getpid and kill take only integers.
+    unsafe {
+        const process = syscall("getpid")
+        result = syscall("kill", process, 15)
+    }
+    result == 0
 }
 
 // Makes a write to a pipe or socket nobody reads any more fail with
 // errno 32, EPIPE, instead of ending the process with SIGPIPE. It holds for
 // the whole process.
 fn IgnoreBrokenPipes() bool {
-    ignoreBrokenPipesNative() == 0
+    const ignoring = kernelAllocate(32)
+    kernelPoke64(ignoring, 0, 1)
+    var result isize = 0
+    // SAFETY: action is a whole kernel struct sigaction that ignores the signal.
+    unsafe {
+        result = syscall("rt_sigaction", 13, ignoring.address, 0, 8)
+    }
+    result == 0
 }

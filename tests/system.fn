@@ -630,3 +630,19 @@ test "a duplicated descriptor reads the same file and outlives the first" {
 test "the effective user is the real one outside a set-user-ID program" {
     expect(EffectiveUser() == User())
 }
+
+test "device event hashes match the device manager's" {
+    expect(kernelMurmurText("") == 0)
+    expect(kernelMurmurText("a") == 2456313694)
+    expect(kernelMurmurText("ab") == 446775395)
+    expect(kernelMurmurText("abc") == 324500635)
+    expect(kernelMurmurText("block") == 4026736055)
+    expect(kernelMurmurText("input") == 3248653424)
+    expect(kernelMurmurText("net") == 2806856904)
+    expect(kernelMurmurText("usb_device") == 670627084)
+    expect(kernelMurmurText("drm") == 375800185)
+    expect(kernelMurmurText("sound") == 3516312430)
+    expect(kernelMurmurText("partition") == 3408086153)
+    expect(kernelMurmurText("seat") == 1130053184)
+    expect(kernelMurmurText("uaccess") == 3901673676)
+}

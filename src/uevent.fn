@@ -3,36 +3,6 @@ package linux
 import std.bytes
 import std.text
 
-extern c fn ueventOpenNative(
-    listening u32,
-    &descriptor i32
-) i32 as linux_uevent_open
-extern c fn ueventNextNative(
-    descriptor i32,
-    &code i32
-) String as linux_uevent_next
-extern c fn ueventEncodeNative(
-    body String,
-    subsystem String,
-    kind String,
-    tags String,
-    buffer *u8,
-    limit u64,
-    &count u64
-) i32 as linux_uevent_encode
-extern c fn ueventBroadcastNative(
-    descriptor i32,
-    body String,
-    subsystem String,
-    kind String,
-    tags String
-) i32 as linux_uevent_broadcast
-extern c fn renameInterfaceNative(
-    from String,
-    to String
-) i32 as linux_rename_interface
-extern c fn monotonicMicrosecondsNative() u64 as linux_monotonic_microseconds
-
 // Opens the socket the kernel announces devices on and returns its
 // descriptor. It does not wait: watch it with a `Poller` and take the
 // events with `NextUevent`.
@@ -120,18 +90,6 @@ fn RenameInterface(from String, to String) Result<void, Error> {
 fn MonotonicMicroseconds() u64 {
     monotonicMicrosecondsNative()
 }
-
-extern c fn deviceWatchNative(
-    matches String,
-    &descriptor i32,
-    &managed i32
-) i32 as linux_device_watch
-extern c fn deviceEventNative(
-    descriptor i32,
-    managed i32,
-    matches String,
-    &code i32
-) String as linux_device_event
 
 // What `DeviceWatch.Next` found.
 struct DeviceEvent {
