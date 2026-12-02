@@ -1,7 +1,7 @@
 format foundation.package/v1
 name linux
-version 0.1.48
-language 1
+version 0.2.0
+sdk ^1.1.0
 fcs strict
 source src
 test_source tests
