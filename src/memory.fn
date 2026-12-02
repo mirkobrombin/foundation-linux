@@ -2,59 +2,54 @@ package linux
 
 import std.bytes
 
-extern c fn memoryFileNative(
-    name String,
-    size u64,
-    &descriptor i32
-) i32 as linux_memory_file
-
-extern c fn memoryResizeNative(
-    descriptor i32,
-    size u64
-) i32 as linux_memory_resize
-
-extern c fn memoryMapNative(
-    descriptor i32,
-    offset u64,
-    size u64,
-    access i32,
-    &address u64
-) i32 as linux_memory_map
-
-extern c fn memoryUnmapNative(address u64, size u64) i32 as linux_memory_unmap
-
-extern c fn memoryReadNative(
-    address u64,
-    offset u64,
-    out *u8,
-    size u64
-) void as linux_memory_read
-
-extern c fn memoryWriteNative(
-    address u64,
-    offset u64,
-    data *u8,
-    size u64
-) void as linux_memory_write
-
 // Makes an anonymous file that lives in memory, of the given size, and
 // returns its descriptor. The name only shows in `/proc`.
 fn MemoryFile(name String, size u64) Result<i32, Error> {
-    var descriptor i32 = -1
-    const code = memoryFileNative(name, size, &descriptor)
-    if code != 0 return .Err(errorFor(code))
+    const label = kernelLabel(name)
+    var result isize = 0
+    // SAFETY: label is NUL-terminated.
+    unsafe {
+        result = syscall("memfd_create", label.address, 3)
+    }
+    if result < 0 return .Err(errorFor(kernelErrno(result)))
+    const descriptor = kernelInt(result)
+    // SAFETY: ftruncate takes only integers.
+    unsafe {
+        result = syscall("ftruncate", descriptor, size)
+    }
+    if result < 0 {
+        const code = kernelErrno(result)
+        kernelClose(descriptor)
+        return .Err(errorFor(code))
+    }
     .Ok(descriptor)
+}
+
+fn kernelLabel(name String) kernelMemory {
+    const data = bytes.FromText(name)
+    const total = data.Len() else { return kernelAllocate(1) }
+    const length u64 = if total > 63 { 63 } else { total }
+    const label = kernelAllocate(64)
+    const part = data.Slice(0, length) else { return label }
+    const copied = kernelCopyIn(label, 0, part) else { return label }
+    discard copied
+    label
 }
 
 // Sets the size of a file to the given number of bytes.
 fn Resize(descriptor i32, size u64) Result<void, Error> {
-    check(memoryResizeNative(descriptor, size))
+    var result isize = 0
+    // SAFETY: ftruncate takes only integers.
+    unsafe {
+        result = syscall("ftruncate", descriptor, size)
+    }
+    check(kernelErrno(result))
 }
 
 // A part of a file mapped into memory, shared with every other mapping
 // of the same file. It is unmapped when its owner goes away.
 struct Mapping {
-    address u64
+    address *u8
     size u64
 
     // Returns the size of the mapping in bytes.
@@ -66,12 +61,10 @@ struct Mapping {
     fn Read(self, offset u64, size u64) Result<own bytes.Bytes, Error> {
         if offset > self.size || size > self.size - offset return .Err(.Invalid)
         if size > MaxRange() return .Err(.Invalid)
-        // SAFETY: the range is mapped; `buffer` lives until released.
+        // SAFETY: the range was checked against the mapping.
         unsafe {
-            const buffer = bufferNative(size)
-            memoryReadNative(self.address, offset, buffer, size)
-            const copied = bytes.CopyFromRaw(buffer, size)
-            releaseNative(buffer)
+            const copied = bytes.CopyFromRaw(
+                pointerCast<*const u8>(self.address + usize.From(offset)), size)
             const value = copied else {
                 return .Err(.Other(5))
             }
@@ -86,18 +79,17 @@ struct Mapping {
             return .Err(.Invalid)
         }
         if offset > self.size || size > self.size - offset return .Err(.Invalid)
-        // SAFETY: the range is mapped; `buffer` lives until released.
+        if size == 0 return .Ok
+        // SAFETY: the range was checked against the mapping.
         unsafe {
-            const buffer = bufferNative(size)
-            const filled = data.CopyToRaw(buffer, size)
+            const filled = data.CopyToRaw(self.address + usize.From(offset), size)
             match filled {
-                Ok: memoryWriteNative(self.address, offset, buffer, size)
+                Ok: {}
                 Err(error): {
-                    releaseNative(buffer)
+                    discard error
                     return .Err(.Invalid)
                 }
             }
-            releaseNative(buffer)
             return .Ok
         }
         .Err(.Invalid)
@@ -106,7 +98,10 @@ struct Mapping {
     fn drop(&self) void {
         if self.size == 0 return
         // A mapping that cannot be removed is gone with the process.
-        discard memoryUnmapNative(self.address, self.size)
+        // SAFETY: the address and size are the ones mmap returned.
+        unsafe {
+            discard syscall("munmap", self.address, self.size)
+        }
         self.size = 0
     }
 }
@@ -133,8 +128,20 @@ fn Map(
         Write: 2
         ReadWrite: 3
     }
-    var address u64 = 0
-    const code = memoryMapNative(descriptor, offset, size, flags, &address)
-    if code != 0 return .Err(errorFor(code))
-    .Ok(own Mapping { address = address size = size })
+    if size == 0 return .Err(.Invalid)
+    var mapped isize = 0
+    // SAFETY: mmap takes only integers here and returns an address or a negated errno.
+    unsafe {
+        mapped = syscall("mmap", 0, size, flags, 1, descriptor, offset)
+    }
+    if mapped < 0 && mapped >= -4095 return .Err(errorFor(kernelErrno(mapped)))
+    const start = u64.From(mapped) else { return .Err(.Invalid) }
+    const slot = kernelAllocate(8)
+    kernelPoke64(slot, 0, start)
+    // SAFETY: slot holds the address mmap returned, the start of a live mapping of size bytes.
+    unsafe {
+        const address = *pointerCast<**u8>(kernelAt(slot, 0))
+        return .Ok(own Mapping { address = address size = size })
+    }
+    .Err(.Invalid)
 }

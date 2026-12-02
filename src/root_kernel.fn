@@ -1,0 +1,430 @@
+package linux
+
+import std.bytes
+import std.collections
+import std.format
+import std.text
+
+fn kernelPathFlag() u64 {
+    2097152
+}
+
+fn kernelFlags(flags i32) u64 {
+    u64.From(kernelBits32(flags))
+}
+
+fn kernelBeneath(root i32, name String, flags u64, mode u32) isize {
+    const path = kernelPath(name) else error { return -isize.From(error) }
+    const how = kernelAllocate(24)
+    kernelPoke64(how, 0, flags | 524288)
+    if (flags & 64) != 0 {
+        kernelPoke64(how, 8, u64.From(mode & 4095))
+    }
+    kernelPoke64(how, 16, 10)
+    var result isize = 0
+    // SAFETY: path is NUL-terminated and how is a whole struct open_how.
+    unsafe {
+        result = syscall("openat2", root, path.address, how.address, 24)
+    }
+    result
+}
+
+fn kernelSplit(path String, &leaf String, &directory String) i32 {
+    const data = bytes.FromText(path)
+    const total = data.Len() else { return 36 }
+    var length = total
+    if length >= 4096 return 36
+    while length > 1 {
+        const last = data.At(length - 1) else { return 36 }
+        if last != 47 break
+        length -= 1
+    }
+    if length == 0 return 2
+    var slash u64 = length
+    var at u64 = 0
+    while at < length {
+        const byte = data.At(at) else { return 36 }
+        if byte == 0 return 36
+        if byte == 47 {
+            slash = at
+        }
+        at += 1
+    }
+    if slash == length {
+        const whole = text.Slice(path, 0, length) else { return 36 }
+        leaf = whole
+        directory = "."
+        return kernelLeafValid(leaf)
+    }
+    const last = text.Slice(path, slash + 1, length) else { return 36 }
+    leaf = last
+    directory = "/"
+    if slash != 0 {
+        const head = text.Slice(path, 0, slash) else { return 36 }
+        directory = head
+    }
+    kernelLeafValid(leaf)
+}
+
+fn kernelLeafValid(leaf String) i32 {
+    if leaf == "." || leaf == ".." return 22
+    0
+}
+
+fn kernelParent(root i32, path String, &leaf String, &parent i32) i32 {
+    var directory = ""
+    const split = kernelSplit(path, &leaf, &directory)
+    if split != 0 return split
+    const opened = kernelBeneath(root, directory, kernelPathFlag() | kernelDirectoryFlag(), 0)
+    if opened < 0 return kernelErrno(opened)
+    parent = kernelInt(opened)
+    0
+}
+
+fn rootOpenNative(path String, &descriptor i32) i32 {
+    descriptor = -1
+    const name = kernelPath(path) else error { return error }
+    var result isize = 0
+    // SAFETY: name is NUL-terminated.
+    unsafe {
+        result = syscall("openat", -100, name.address, kernelDirectoryFlag() | 524288, 0)
+    }
+    if result < 0 return kernelErrno(result)
+    descriptor = kernelInt(result)
+    0
+}
+
+fn rootOpenFileNative(root i32, path String, flags i32, mode u32, &descriptor i32) i32 {
+    descriptor = -1
+    const opened = kernelBeneath(root, path, kernelFlags(flags), mode)
+    if opened < 0 return kernelErrno(opened)
+    descriptor = kernelInt(opened)
+    0
+}
+
+fn rootStatusNative(
+    root i32,
+    path String,
+    &mode u32,
+    &size u64,
+    &seconds i64,
+    &nanoseconds i64
+) i32 {
+    if path == "." {
+        const itself = kernelStatus(root, "", 4096) else error { return error }
+        return kernelReadStatus(itself, &mode, &size, &seconds, &nanoseconds)
+    }
+    var leaf = ""
+    var parent i32 = -1
+    const found = kernelParent(root, path, &leaf, &parent)
+    if found != 0 return found
+    const facts = kernelStatus(parent, leaf, 256)
+    kernelClose(parent)
+    const status = facts else error { return error }
+    kernelReadStatus(status, &mode, &size, &seconds, &nanoseconds)
+}
+
+fn kernelReadStatus(
+    status kernelMemory,
+    &mode u32,
+    &size u64,
+    &seconds i64,
+    &nanoseconds i64
+) i32 {
+    mode = u32.From(kernelPeek16(status, 28))
+    size = kernelPeek64(status, 40)
+    const whole = i64.From(kernelPeek64(status, 112)) else { return 75 }
+    seconds = whole
+    nanoseconds = i64.From(kernelPeek32(status, 120))
+    0
+}
+
+fn rootReadLinkNative(root i32, path String, &code i32) String {
+    var leaf = ""
+    var parent i32 = -1
+    const found = kernelParent(root, path, &leaf, &parent)
+    code = found
+    if found != 0 return ""
+    const name = kernelPath(leaf) else error {
+        kernelClose(parent)
+        code = error
+        return ""
+    }
+    const target = kernelAllocate(4096)
+    var result isize = 0
+    // SAFETY: name is NUL-terminated and target holds 4096 bytes.
+    unsafe {
+        result = syscall("readlinkat", parent, name.address, target.address, 4096)
+    }
+    kernelClose(parent)
+    if result < 0 {
+        code = kernelErrno(result)
+        return ""
+    }
+    const length = u64.From(result) else {
+        code = 5
+        return ""
+    }
+    if length >= 4096 {
+        code = 36
+        return ""
+    }
+    const data = kernelCopyOut(target, 0, length)
+    const value = data.Text() else {
+        code = 84
+        return ""
+    }
+    value
+}
+
+fn kernelAtParent(root i32, path String, &leaf kernelMemory, &parent i32) i32 {
+    var name = ""
+    var opened i32 = -1
+    const found = kernelParent(root, path, &name, &opened)
+    if found != 0 return found
+    const converted = kernelPath(name) else error {
+        kernelClose(opened)
+        return error
+    }
+    leaf = converted
+    parent = opened
+    0
+}
+
+fn rootMakeDirectoryNative(root i32, path String, mode u32) i32 {
+    var leaf = kernelAllocate(1)
+    var parent i32 = -1
+    const found = kernelAtParent(root, path, &leaf, &parent)
+    if found != 0 return found
+    var result isize = 0
+    // SAFETY: leaf is NUL-terminated.
+    unsafe {
+        result = syscall("mkdirat", parent, leaf.address, mode)
+    }
+    kernelClose(parent)
+    kernelErrno(result)
+}
+
+fn rootChangeOwnerNative(root i32, path String, user i64, group i64) i32 {
+    var leaf = kernelAllocate(1)
+    var parent i32 = -1
+    const found = kernelAtParent(root, path, &leaf, &parent)
+    if found != 0 return found
+    var result isize = 0
+    // SAFETY: leaf is NUL-terminated.
+    unsafe {
+        result = syscall(
+            "fchownat", parent, leaf.address, kernelIdentity(user), kernelIdentity(group), 256)
+    }
+    kernelClose(parent)
+    kernelErrno(result)
+}
+
+fn kernelThrough(root i32, path String, &place kernelMemory, &held i32) i32 {
+    const opened = kernelBeneath(root, path, kernelPathFlag(), 0)
+    if opened < 0 return kernelErrno(opened)
+    const descriptor = kernelInt(opened)
+    const name = kernelPath("/proc/self/fd/" + format.I32(descriptor)) else error {
+        kernelClose(descriptor)
+        return error
+    }
+    place = name
+    held = descriptor
+    0
+}
+
+fn rootChangeModeNative(root i32, path String, mode u32) i32 {
+    var place = kernelAllocate(1)
+    var held i32 = -1
+    const found = kernelThrough(root, path, &place, &held)
+    if found != 0 return found
+    var result isize = 0
+    // SAFETY: place is NUL-terminated.
+    unsafe {
+        result = syscall("fchmodat", -100, place.address, mode)
+    }
+    kernelClose(held)
+    kernelErrno(result)
+}
+
+fn rootSetTimesNative(root i32, path String, seconds i64, nanoseconds i64) i32 {
+    var place = kernelAllocate(1)
+    var held i32 = -1
+    const found = kernelThrough(root, path, &place, &held)
+    if found != 0 return found
+    const times = kernelAllocate(32)
+    const whole = u64.From(seconds) else { return 22 }
+    const part = u64.From(nanoseconds) else { return 22 }
+    kernelPoke64(times, 0, whole)
+    kernelPoke64(times, 8, part)
+    kernelPoke64(times, 16, whole)
+    kernelPoke64(times, 24, part)
+    var result isize = 0
+    // SAFETY: place is NUL-terminated and times holds two struct timespec.
+    unsafe {
+        result = syscall("utimensat", -100, place.address, times.address, 0)
+    }
+    kernelClose(held)
+    kernelErrno(result)
+}
+
+fn rootSymbolicLinkNative(root i32, target String, path String) i32 {
+    const aim = kernelPath(target) else error { return error }
+    var leaf = kernelAllocate(1)
+    var parent i32 = -1
+    const found = kernelAtParent(root, path, &leaf, &parent)
+    if found != 0 return found
+    var result isize = 0
+    // SAFETY: aim and leaf are NUL-terminated.
+    unsafe {
+        result = syscall("symlinkat", aim.address, parent, leaf.address)
+    }
+    kernelClose(parent)
+    kernelErrno(result)
+}
+
+fn rootRemoveNative(root i32, path String) i32 {
+    var leaf = kernelAllocate(1)
+    var parent i32 = -1
+    const found = kernelAtParent(root, path, &leaf, &parent)
+    if found != 0 return found
+    var result isize = 0
+    var directory isize = 0
+    // SAFETY: leaf is NUL-terminated.
+    unsafe {
+        result = syscall("unlinkat", parent, leaf.address, 0)
+        if result != 0 {
+            directory = syscall("unlinkat", parent, leaf.address, 512)
+        }
+    }
+    kernelClose(parent)
+    if result == 0 || directory == 0 return 0
+    if kernelErrno(directory) != 20 return kernelErrno(directory)
+    kernelErrno(result)
+}
+
+fn rootRenameNative(root i32, from String, to String) i32 {
+    var oldLeaf = kernelAllocate(1)
+    var oldParent i32 = -1
+    const found = kernelAtParent(root, from, &oldLeaf, &oldParent)
+    if found != 0 return found
+    var newLeaf = kernelAllocate(1)
+    var newParent i32 = -1
+    const target = kernelAtParent(root, to, &newLeaf, &newParent)
+    if target != 0 {
+        kernelClose(oldParent)
+        return target
+    }
+    var result isize = 0
+    // SAFETY: both leaves are NUL-terminated.
+    unsafe {
+        result = syscall(
+            "renameat2", oldParent, oldLeaf.address, newParent, newLeaf.address, 0)
+    }
+    kernelClose(oldParent)
+    kernelClose(newParent)
+    kernelErrno(result)
+}
+
+fn kernelCompareNames(left String, right String) i32 {
+    text.Compare(left, right)
+}
+
+fn kernelReadNames(descriptor i32, &code i32) own collections.List<String> {
+    var names = collections.NewList<String>()
+    const buffer = kernelAllocate(32768)
+    while true {
+        var result isize = 0
+        // SAFETY: buffer holds 32768 bytes.
+        unsafe {
+            result = syscall("getdents64", descriptor, buffer.address, 32768)
+        }
+        if result < 0 {
+            code = kernelErrno(result)
+            return names
+        }
+        if result == 0 return names
+        const filled = u64.From(result) else {
+            code = 5
+            return names
+        }
+        var offset u64 = 0
+        while offset < filled {
+            const length = u64.From(kernelPeek16(buffer, offset + 16))
+            const name = kernelText(buffer, offset + 19, length - 19)
+            if name != "." && name != ".." {
+                const nameLength = text.ByteLen(name)
+                if nameLength == 0 || kernelPeek8(buffer, offset + 19 + nameLength) != 0 {
+                    code = 84
+                    return names
+                }
+                names.PushFront($name)
+            }
+            offset += length
+        }
+    }
+    names
+}
+
+fn rootListNative(root i32, path String, &code i32) String {
+    code = 0
+    const opened = kernelBeneath(
+        root, path, kernelDirectoryFlag() | kernelNoFollow(), 0)
+    if opened < 0 {
+        code = kernelErrno(opened)
+        return ""
+    }
+    const descriptor = kernelInt(opened)
+    var failure i32 = 0
+    var names = kernelReadNames(descriptor, &failure)
+    kernelClose(descriptor)
+    code = failure
+    if failure != 0 return ""
+    var sorted = collections.Sort($names, kernelCompareNames)
+    var joined = text.NewBuilder()
+    while !sorted.IsEmpty() {
+        const name = match sorted.PopFront() {
+            None: ""
+            Some(value): value
+        }
+        const added = joined.Write(name) else {
+            code = 12
+            return ""
+        }
+        discard added
+        const ended = joined.WriteCodePoint(0) else {
+            code = 12
+            return ""
+        }
+        discard ended
+    }
+    const result = joined.Finish() else {
+        code = 12
+        return ""
+    }
+    result
+}
+
+fn lockDescriptorNative(descriptor i32) i32 {
+    var result isize = -4
+    while kernelErrno(result) == 4 {
+        // SAFETY: flock takes only integers.
+        unsafe {
+            result = syscall("flock", descriptor, 2)
+        }
+    }
+    kernelErrno(result)
+}
+
+fn openFileNative(path String, flags i32, mode u32, &descriptor i32) i32 {
+    descriptor = -1
+    const name = kernelPath(path) else error { return error }
+    var result isize = 0
+    // SAFETY: name is NUL-terminated.
+    unsafe {
+        result = syscall("openat", -100, name.address, kernelFlags(flags) | 524288, mode)
+    }
+    if result < 0 return kernelErrno(result)
+    descriptor = kernelInt(result)
+    0
+}

@@ -1,0 +1,248 @@
+package linux
+
+fn kernelNoFollow() u64 {
+    if kernelArm() return 32768
+    131072
+}
+
+fn kernelDirectoryFlag() u64 {
+    if kernelArm() return 16384
+    65536
+}
+
+fn kernelStatus(descriptor i32, path String, flags u64) Result<kernelMemory, i32> {
+    const name = kernelPath(path) else error { return .Err(error) }
+    const status = kernelAllocate(256)
+    var result isize = 0
+    // SAFETY: name is NUL-terminated and status is larger than struct statx.
+    unsafe {
+        result = syscall("statx", descriptor, name.address, flags, 4095, status.address)
+    }
+    if result < 0 return .Err(kernelErrno(result))
+    .Ok(status)
+}
+
+fn kernelDevice(major u32, minor u32) u64 {
+    const high = u64.From(major)
+    const low = u64.From(minor)
+    ((high & 4294963200) << 32) | ((high & 4095) << 8) | ((low & 4294967040) << 12) | (low & 255)
+}
+
+fn descriptorReadAtNative(
+    descriptor i32,
+    data *u8,
+    limit u64,
+    offset u64,
+    &count u64
+) i32 {
+    count = 0
+    var result isize = -4
+    while kernelErrno(result) == 4 {
+        // SAFETY: the caller hands a buffer of at least limit bytes.
+        unsafe {
+            result = syscall("pread64", descriptor, data, limit, offset)
+        }
+    }
+    if result < 0 return kernelErrno(result)
+    const got = u64.From(result) else { return 5 }
+    count = got
+    0
+}
+
+fn descriptorSeekEndNative(descriptor i32) i32 {
+    var result isize = 0
+    // SAFETY: lseek takes only integers.
+    unsafe {
+        result = syscall("lseek", descriptor, 0, 2)
+    }
+    kernelErrno(result)
+}
+
+fn descriptorSyncDataNative(descriptor i32) i32 {
+    var result isize = 0
+    // SAFETY: fdatasync takes only a descriptor.
+    unsafe {
+        result = syscall("fdatasync", descriptor)
+    }
+    kernelErrno(result)
+}
+
+fn descriptorEmptyNative(descriptor i32) i32 {
+    var result isize = 0
+    // SAFETY: ftruncate and lseek take only integers.
+    unsafe {
+        result = syscall("ftruncate", descriptor, 0)
+        if result == 0 {
+            result = syscall("lseek", descriptor, 0, 0)
+        }
+    }
+    kernelErrno(result)
+}
+
+fn descriptorSizeNative(descriptor i32, &size u64) i32 {
+    const status = kernelStatus(descriptor, "", 4096) else error { return error }
+    size = kernelPeek64(status, 40)
+    0
+}
+
+fn kernelIdentity(value i64) u64 {
+    if value < 0 return 4294967295
+    const converted = u64.From(value) else { return 4294967295 }
+    converted
+}
+
+fn descriptorOwnNative(descriptor i32, user i64, group i64) i32 {
+    const owner = kernelIdentity(user)
+    const members = kernelIdentity(group)
+    var result isize = 0
+    // SAFETY: fchown takes only integers.
+    unsafe {
+        result = syscall("fchown", descriptor, owner, members)
+    }
+    kernelErrno(result)
+}
+
+fn descriptorModeNative(descriptor i32, mode u32) i32 {
+    var result isize = 0
+    // SAFETY: fchmod takes only integers.
+    unsafe {
+        result = syscall("fchmod", descriptor, mode)
+    }
+    kernelErrno(result)
+}
+
+fn watchOpenNative(&descriptor i32) i32 {
+    var result isize = 0
+    // SAFETY: inotify_init1 takes only flags.
+    unsafe {
+        result = syscall("inotify_init1", 526336)
+    }
+    if result < 0 return kernelErrno(result)
+    descriptor = kernelInt(result)
+    0
+}
+
+fn watchAddNative(descriptor i32, path String, events u32, &watch i32) i32 {
+    const name = kernelPath(path) else error { return error }
+    var result isize = 0
+    // SAFETY: name is NUL-terminated.
+    unsafe {
+        result = syscall("inotify_add_watch", descriptor, name.address, events)
+    }
+    if result < 0 return kernelErrno(result)
+    watch = kernelInt(result)
+    0
+}
+
+fn makeDirectoryNative(path String, mode u32) i32 {
+    const name = kernelPath(path) else error { return error }
+    var result isize = 0
+    // SAFETY: name is NUL-terminated.
+    unsafe {
+        result = syscall("mkdirat", -100, name.address, mode)
+    }
+    kernelErrno(result)
+}
+
+fn renameNative(from String, to String) i32 {
+    const source = kernelPath(from) else error { return error }
+    const target = kernelPath(to) else error { return error }
+    var result isize = 0
+    // SAFETY: both names are NUL-terminated.
+    unsafe {
+        result = syscall("renameat2", -100, source.address, -100, target.address, 0)
+    }
+    kernelErrno(result)
+}
+
+fn removeNative(path String) i32 {
+    const name = kernelPath(path) else error { return error }
+    var result isize = 0
+    var directory isize = 0
+    // SAFETY: name is NUL-terminated.
+    unsafe {
+        result = syscall("unlinkat", -100, name.address, 0)
+        if result != 0 {
+            directory = syscall("unlinkat", -100, name.address, 512)
+        }
+    }
+    if result == 0 || directory == 0 return 0
+    if kernelErrno(directory) == 20 return kernelErrno(result)
+    kernelErrno(directory)
+}
+
+fn openInspectNative(path String, &descriptor i32) i32 {
+    const name = kernelPath(path) else error { return error }
+    const flags = kernelNoFollow() | 2048 | 256 | 524288
+    var result isize = 0
+    // SAFETY: name is NUL-terminated.
+    unsafe {
+        result = syscall("openat", -100, name.address, flags, 0)
+    }
+    if result < 0 return kernelErrno(result)
+    descriptor = kernelInt(result)
+    0
+}
+
+fn createNewNative(path String, mode u32, &descriptor i32) i32 {
+    const name = kernelPath(path) else error { return error }
+    var result isize = 0
+    // SAFETY: name is NUL-terminated.
+    unsafe {
+        result = syscall("openat", -100, name.address, 524482, mode)
+    }
+    if result < 0 return kernelErrno(result)
+    descriptor = kernelInt(result)
+    0
+}
+
+fn descriptorStatusNative(
+    descriptor i32,
+    &mode u32,
+    &size u64,
+    &user u32,
+    &group u32
+) i32 {
+    const status = kernelStatus(descriptor, "", 4096) else error { return error }
+    mode = u32.From(kernelPeek16(status, 28))
+    size = kernelPeek64(status, 40)
+    user = kernelPeek32(status, 20)
+    group = kernelPeek32(status, 24)
+    0
+}
+
+fn modifiedTimeNative(path String, &nanoseconds i64) i32 {
+    const status = kernelStatus(-100, path, 0) else error { return error }
+    const seconds = i64.From(kernelPeek64(status, 112)) else { return 75 }
+    nanoseconds = seconds * 1000000000 + i64.From(kernelPeek32(status, 120))
+    0
+}
+
+fn idlePriorityNative() void {
+    // SAFETY: setpriority and ioprio_set take only integers.
+    unsafe {
+        discard syscall("setpriority", 0, 0, 19)
+        discard syscall("ioprio_set", 1, 0, 24576)
+    }
+}
+
+fn descriptorDeviceNative(descriptor i32, &device u64) i32 {
+    const status = kernelStatus(descriptor, "", 4096) else error { return error }
+    device = kernelDevice(kernelPeek32(status, 136), kernelPeek32(status, 140))
+    0
+}
+
+fn spaceNative(path String, &total u64, &free u64) i32 {
+    const name = kernelPath(path) else error { return error }
+    const status = kernelAllocate(128)
+    var result isize = 0
+    // SAFETY: name is NUL-terminated and status is larger than struct statfs.
+    unsafe {
+        result = syscall("statfs", name.address, status.address)
+    }
+    if result < 0 return kernelErrno(result)
+    const blockSize = kernelPeek64(status, 8)
+    total = kernelPeek64(status, 16) * blockSize
+    free = kernelPeek64(status, 32) * blockSize
+    0
+}

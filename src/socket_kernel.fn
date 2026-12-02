@@ -1,0 +1,143 @@
+package linux
+
+fn socketOpenNative(kind i32) i32 {
+    var result isize = -22
+    // SAFETY: socket takes only integers.
+    unsafe {
+        if kind == 1 {
+            result = syscall("socket", 1, 524290, 0)
+        }
+        if kind == 2 {
+            result = syscall("socket", 17, 524290, 8)
+        }
+        if kind == 3 {
+            result = syscall("socket", 16, 524291, 0)
+        }
+    }
+    kernelInt(result)
+}
+
+fn socketCloseNative(descriptor i32) void {
+    if descriptor < 0 return
+    // SAFETY: close takes only a descriptor.
+    unsafe {
+        discard syscall("close", descriptor)
+    }
+}
+
+fn socketBindLocalNative(descriptor i32, path String) i32 {
+    const address = kernelLocalAddress(path) else error { return error }
+    var result isize = 0
+    // SAFETY: address holds a whole struct sockaddr_un.
+    unsafe {
+        result = syscall("bind", descriptor, address.address, 110)
+    }
+    kernelErrno(result)
+}
+
+fn socketConnectLocalNative(descriptor i32, path String) i32 {
+    const address = kernelLocalAddress(path) else error { return error }
+    var result isize = 0
+    // SAFETY: address holds a whole struct sockaddr_un.
+    unsafe {
+        result = syscall("connect", descriptor, address.address, 110)
+    }
+    kernelErrno(result)
+}
+
+fn kernelPacketAddress(interfaceIndex i32, broadcast bool) kernelMemory {
+    const address = kernelAllocate(20)
+    kernelPoke16(address, 0, 17)
+    kernelPoke16(address, 2, 8)
+    kernelPoke32(address, 4, kernelBits32(interfaceIndex))
+    if broadcast {
+        kernelPoke8(address, 11, 6)
+        var at u64 = 12
+        while at < 18 {
+            kernelPoke8(address, at, 255)
+            at += 1
+        }
+    }
+    address
+}
+
+fn socketBindPacketNative(descriptor i32, interfaceIndex i32) i32 {
+    const address = kernelPacketAddress(interfaceIndex, false)
+    var result isize = 0
+    // SAFETY: address holds a whole struct sockaddr_ll.
+    unsafe {
+        result = syscall("bind", descriptor, address.address, 20)
+    }
+    kernelErrno(result)
+}
+
+fn socketBindRouteNative(descriptor i32) i32 {
+    const address = kernelAllocate(12)
+    kernelPoke16(address, 0, 16)
+    var result isize = 0
+    // SAFETY: address holds a whole struct sockaddr_nl.
+    unsafe {
+        result = syscall("bind", descriptor, address.address, 12)
+    }
+    kernelErrno(result)
+}
+
+fn kernelSentAll(result isize, length u64) i32 {
+    if result < 0 return kernelErrno(result)
+    const sent = u64.From(result) else { return 5 }
+    if sent != length return 5
+    0
+}
+
+fn socketSendNative(
+    descriptor i32,
+    kind i32,
+    interfaceIndex i32,
+    data *const u8,
+    length u64
+) i32 {
+    var result isize = 0
+    if kind == 2 {
+        const address = kernelPacketAddress(interfaceIndex, true)
+        // SAFETY: the caller hands length readable bytes; address is a whole sockaddr_ll.
+        unsafe {
+            result = syscall("sendto", descriptor, data, length, 0, address.address, 20)
+        }
+        return kernelSentAll(result, length)
+    }
+    if kind == 3 {
+        const address = kernelAllocate(12)
+        kernelPoke16(address, 0, 16)
+        // SAFETY: the caller hands length readable bytes; address is a whole sockaddr_nl.
+        unsafe {
+            result = syscall("sendto", descriptor, data, length, 0, address.address, 12)
+        }
+        return kernelSentAll(result, length)
+    }
+    // SAFETY: the caller hands length readable bytes.
+    unsafe {
+        result = syscall("sendto", descriptor, data, length, 0, 0, 0)
+    }
+    kernelSentAll(result, length)
+}
+
+fn socketReceiveNative(
+    descriptor i32,
+    data *u8,
+    limit u64,
+    wait u64,
+    &count u64
+) i32 {
+    count = 0
+    const ready = kernelWaitReadable(descriptor, wait)
+    if ready != 0 return ready
+    var result isize = 0
+    // SAFETY: the caller hands a buffer of limit writable bytes.
+    unsafe {
+        result = syscall("recvfrom", descriptor, data, limit, 0, 0, 0)
+    }
+    if result < 0 return kernelErrno(result)
+    const got = u64.From(result) else { return 5 }
+    count = got
+    0
+}

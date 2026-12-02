@@ -2,33 +2,6 @@ package linux
 
 import std.bytes
 
-extern c fn fscryptAddKeyNative(
-    path String,
-    key *u8,
-    size u64,
-    identifier *u8
-) i32 as linux_fscrypt_add_key
-
-extern c fn fscryptRemoveKeyNative(
-    path String,
-    identifier *u8
-) i32 as linux_fscrypt_remove_key
-
-extern c fn fscryptSetPolicyNative(
-    path String,
-    identifier *u8
-) i32 as linux_fscrypt_set_policy
-
-extern c fn mountMappedNative(
-    source String,
-    target String,
-    insideUser u32,
-    insideGroup u32,
-    user u32,
-    group u32,
-    &step i32
-) i32 as linux_mount_mapped
-
 // Adds a raw fscrypt key, at most 64 bytes, to the file system holding a
 // directory, and returns its 16-byte identifier. The error is the errno
 // value; `ErrorText` words it.

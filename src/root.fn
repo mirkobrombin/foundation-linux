@@ -2,86 +2,6 @@ package linux
 
 import std.text
 
-extern c fn rootOpenNative(path String, &descriptor i32) i32 as linux_root_open
-
-extern c fn rootOpenFileNative(
-    root i32,
-    path String,
-    flags i32,
-    mode u32,
-    &descriptor i32
-) i32 as linux_root_open_file
-
-extern c fn rootStatusNative(
-    root i32,
-    path String,
-    &mode u32,
-    &size u64,
-    &seconds i64,
-    &nanoseconds i64
-) i32 as linux_root_status
-
-extern c fn rootReadLinkNative(
-    root i32,
-    path String,
-    &code i32
-) String as linux_root_read_link
-
-extern c fn rootMakeDirectoryNative(
-    root i32,
-    path String,
-    mode u32
-) i32 as linux_root_make_directory
-
-extern c fn rootChangeOwnerNative(
-    root i32,
-    path String,
-    user i64,
-    group i64
-) i32 as linux_root_change_owner
-
-extern c fn rootChangeModeNative(
-    root i32,
-    path String,
-    mode u32
-) i32 as linux_root_change_mode
-
-extern c fn rootSetTimesNative(
-    root i32,
-    path String,
-    seconds i64,
-    nanoseconds i64
-) i32 as linux_root_set_times
-
-extern c fn rootSymbolicLinkNative(
-    root i32,
-    target String,
-    path String
-) i32 as linux_root_symbolic_link
-
-extern c fn rootRemoveNative(root i32, path String) i32 as linux_root_remove
-
-extern c fn rootRenameNative(
-    root i32,
-    from String,
-    to String
-) i32 as linux_root_rename
-
-extern c fn rootListNative(
-    root i32,
-    path String,
-    &code i32
-) String as linux_root_list
-
-extern c fn lockDescriptorNative(descriptor i32) i32 as linux_lock_descriptor
-
-extern c fn openFileNative(
-    path String,
-    flags i32,
-    mode u32,
-    &descriptor i32
-) i32 as linux_open_file
-
 // Opens to read only.
 fn ReadOnlyFlag() i32 {
     0
@@ -119,11 +39,13 @@ fn AppendFlag() i32 {
 
 // Opens only a directory.
 fn DirectoryFlag() i32 {
+    if kernelArm() return 16384
     65536
 }
 
 // Fails on a final symbolic link instead of following it.
 fn NoFollowFlag() i32 {
+    if kernelArm() return 32768
     131072
 }
 

@@ -1,0 +1,266 @@
+package linux
+
+import std.bytes
+import std.format
+
+fn kernelOpenDirectory(path String, &descriptor i32) i32 {
+    const name = kernelPath(path) else error { return error }
+    var result isize = 0
+    // SAFETY: name is NUL-terminated.
+    unsafe {
+        result = syscall("openat", -100, name.address, 524288, 0)
+    }
+    if result < 0 return kernelErrno(result)
+    descriptor = kernelInt(result)
+    0
+}
+
+fn kernelClose(descriptor i32) void {
+    // SAFETY: close takes only a descriptor.
+    unsafe {
+        discard syscall("close", descriptor)
+    }
+}
+
+fn kernelWipe(data *u8, size u64) void {
+    var at u64 = 0
+    while at < size {
+        // SAFETY: the caller hands size writable bytes.
+        unsafe {
+            *(data + usize.From(at)) = 0
+        }
+        at += 1
+    }
+}
+
+fn kernelWipeMemory(memory kernelMemory) void {
+    var at u64 = 0
+    while at < memory.size {
+        kernelPoke8(memory, at, 0)
+        at += 1
+    }
+}
+
+fn kernelCopyRaw(memory kernelMemory, offset u64, source *const u8, size u64) void {
+    var at u64 = 0
+    while at < size {
+        // SAFETY: the caller hands size readable bytes at source.
+        unsafe {
+            kernelPoke8(memory, offset + at, *(source + usize.From(at)))
+        }
+        at += 1
+    }
+}
+
+fn kernelCopyToRaw(memory kernelMemory, offset u64, target *u8, size u64) void {
+    var at u64 = 0
+    while at < size {
+        // SAFETY: the caller hands size writable bytes at target.
+        unsafe {
+            *(target + usize.From(at)) = kernelPeek8(memory, offset + at)
+        }
+        at += 1
+    }
+}
+
+fn kernelControl(descriptor i32, request u64, argument kernelMemory) i32 {
+    var result isize = 0
+    // SAFETY: argument is at least as large as the request's structure.
+    unsafe {
+        result = syscall("ioctl", descriptor, request, argument.address)
+    }
+    kernelErrno(result)
+}
+
+fn fscryptAddKeyNative(path String, key *u8, size u64, identifier *u8) i32 {
+    if size > 64 {
+        kernelWipe(key, size)
+        return 22
+    }
+    var descriptor i32 = -1
+    const opened = kernelOpenDirectory(path, &descriptor)
+    if opened != 0 {
+        kernelWipe(key, size)
+        return opened
+    }
+    const argument = kernelAllocate(144)
+    kernelPoke32(argument, 0, 2)
+    const keySize = u32.From(size) else { return 22 }
+    kernelPoke32(argument, 40, keySize)
+    kernelCopyRaw(argument, 80, key, size)
+    kernelWipe(key, size)
+    const code = kernelControl(descriptor, 3226494487, argument)
+    if code == 0 {
+        kernelCopyToRaw(argument, 8, identifier, 16)
+    }
+    kernelWipeMemory(argument)
+    kernelClose(descriptor)
+    code
+}
+
+fn fscryptRemoveKeyNative(path String, identifier *u8) i32 {
+    var descriptor i32 = -1
+    const opened = kernelOpenDirectory(path, &descriptor)
+    if opened != 0 return opened
+    const argument = kernelAllocate(64)
+    kernelPoke32(argument, 0, 2)
+    kernelCopyRaw(argument, 8, identifier, 16)
+    const code = kernelControl(descriptor, 3225445912, argument)
+    kernelClose(descriptor)
+    code
+}
+
+fn fscryptSetPolicyNative(path String, identifier *u8) i32 {
+    var descriptor i32 = -1
+    const opened = kernelOpenDirectory(path, &descriptor)
+    if opened != 0 return opened
+    const policy = kernelAllocate(24)
+    kernelPoke8(policy, 0, 2)
+    kernelPoke8(policy, 1, 1)
+    kernelPoke8(policy, 2, 4)
+    kernelPoke8(policy, 3, 2)
+    kernelCopyRaw(policy, 8, identifier, 16)
+    const code = kernelControl(descriptor, 2148296211, policy)
+    kernelClose(descriptor)
+    code
+}
+
+fn kernelWriteText(path String, value String) i32 {
+    const name = kernelPath(path) else error { return error }
+    const data = bytes.FromText(value)
+    const length = data.Len() else { return 22 }
+    const text = kernelAllocate(length)
+    const copied = kernelCopyIn(text, 0, data) else { return 22 }
+    discard copied
+    var result isize = 0
+    // SAFETY: name is NUL-terminated and text holds length bytes.
+    unsafe {
+        result = syscall("openat", -100, name.address, 524289, 0)
+    }
+    if result < 0 return kernelErrno(result)
+    const descriptor = kernelInt(result)
+    // SAFETY: text holds length bytes.
+    unsafe {
+        result = syscall("write", descriptor, text.address, length)
+    }
+    kernelClose(descriptor)
+    kernelErrno(result)
+}
+
+fn kernelMapUser(child i32, insideUser u32, insideGroup u32, user u32, group u32) i32 {
+    const base = "/proc/" + format.I32(child)
+    const users = kernelWriteText(
+        base + "/uid_map", format.U32(insideUser) + " " + format.U32(user) + " 1\n")
+    if users != 0 return users
+    const denied = kernelWriteText(base + "/setgroups", "deny")
+    if denied != 0 && denied != 2 return denied
+    kernelWriteText(base + "/gid_map", format.U32(insideGroup) + " " + format.U32(group) + " 1\n")
+}
+
+fn kernelAttach(child i32, from kernelMemory, to kernelMemory, &step i32) i32 {
+    const name = kernelPath("/proc/" + format.I32(child) + "/ns/user") else error { return error }
+    step = 1
+    var result isize = 0
+    // SAFETY: name is NUL-terminated.
+    unsafe {
+        result = syscall("openat", -100, name.address, 524288, 0)
+    }
+    if result < 0 return kernelErrno(result)
+    const space = kernelInt(result)
+    step = 2
+    // SAFETY: from is NUL-terminated.
+    unsafe {
+        result = syscall("open_tree", -100, from.address, 524289)
+    }
+    if result < 0 {
+        const code = kernelErrno(result)
+        kernelClose(space)
+        return code
+    }
+    const tree = kernelInt(result)
+    const attributes = kernelAllocate(32)
+    kernelPoke64(attributes, 0, 1048582)
+    kernelPoke64(attributes, 24, u64.From(kernelBits32(space)))
+    const empty = kernelPath("") else { return 22 }
+    step = 3
+    // SAFETY: empty is NUL-terminated and attributes is a whole struct mount_attr.
+    unsafe {
+        result = syscall("mount_setattr", tree, empty.address, 4096, attributes.address, 32)
+    }
+    var code = kernelErrno(result)
+    if code == 0 {
+        step = 4
+        // SAFETY: empty and to are NUL-terminated.
+        unsafe {
+            result = syscall("move_mount", tree, empty.address, -100, to.address, 4)
+        }
+        code = kernelErrno(result)
+    }
+    kernelClose(tree)
+    kernelClose(space)
+    code
+}
+
+fn kernelPipe(&reading i32, &writing i32) i32 {
+    const ends = kernelAllocate(8)
+    var result isize = 0
+    // SAFETY: ends holds two descriptors.
+    unsafe {
+        result = syscall("pipe2", ends.address, 524288)
+    }
+    if result < 0 return kernelErrno(result)
+    reading = kernelSigned32(kernelPeek32(ends, 0))
+    writing = kernelSigned32(kernelPeek32(ends, 4))
+    0
+}
+
+fn mountMappedNative(
+    source String,
+    target String,
+    insideUser u32,
+    insideGroup u32,
+    user u32,
+    group u32,
+    &step i32
+) i32 {
+    step = 0
+    const from = kernelPath(source) else error { return error }
+    const to = kernelPath(target) else error { return error }
+    var releaseRead i32 = -1
+    var releaseWrite i32 = -1
+    const piped = kernelPipe(&releaseRead, &releaseWrite)
+    if piped != 0 return piped
+    const scratch = kernelAllocate(8)
+    var child isize = 0
+    // SAFETY: the child runs system calls only, on memory allocated before the clone, and never returns.
+    unsafe {
+        child = syscall("clone", 268435473, 0, 0, 0, 0)
+        if child == 0 {
+            discard syscall("close", releaseWrite)
+            var got isize = 1
+            while got > 0 || got == -4 {
+                got = syscall("read", releaseRead, scratch.address, 1)
+            }
+            discard syscall("exit_group", 0)
+        }
+    }
+    kernelClose(releaseRead)
+    if child < 0 {
+        kernelClose(releaseWrite)
+        return kernelErrno(child)
+    }
+    const process = kernelInt(child)
+    var code = kernelMapUser(process, insideUser, insideGroup, user, group)
+    if code == 0 {
+        code = kernelAttach(process, from, to, &step)
+    }
+    kernelClose(releaseWrite)
+    var waited isize = -4
+    while waited == -4 {
+        // SAFETY: wait4 takes the child and no status memory.
+        unsafe {
+            waited = syscall("wait4", child, 0, 0, 0)
+        }
+    }
+    code
+}

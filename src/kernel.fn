@@ -1,0 +1,247 @@
+package linux
+
+import std.bytes
+
+extern c fn allocateNative(size usize) *void as malloc
+extern c fn releaseRawNative(memory *void) void as free
+
+struct kernelMemory {
+    address *u8
+    size u64
+
+    fn drop(&self) void {
+        // SAFETY: the address came from malloc and only this drop releases it.
+        unsafe {
+            releaseRawNative(pointerCast<*void>(self.address))
+        }
+    }
+}
+
+fn kernelAllocate(size u64) kernelMemory {
+    const wanted u64 = if size == 0 { 1 } else { size }
+    // SAFETY: malloc returns wanted bytes or null, and null is refused before use.
+    unsafe {
+        const address = pointerCast<*u8>(allocateNative(usize.From(wanted)))
+        if isNull(address) {
+            panic("out of memory")
+        }
+        var at u64 = 0
+        while at < wanted {
+            *(address + usize.From(at)) = 0
+            at += 1
+        }
+        return kernelMemory { address = address size = wanted }
+    }
+}
+
+fn kernelAt(memory kernelMemory, offset u64) *u8 {
+    if offset >= memory.size {
+        panic("kernel memory offset out of range")
+    }
+    // SAFETY: the offset was checked against the size of the allocation.
+    unsafe {
+        return memory.address + usize.From(offset)
+    }
+}
+
+fn kernelPeek8(memory kernelMemory, offset u64) u8 {
+    const at = kernelAt(memory, offset)
+    // SAFETY: kernelAt checked the offset.
+    unsafe {
+        return *at
+    }
+}
+
+fn kernelPoke8(memory kernelMemory, offset u64, value u8) void {
+    const at = kernelAt(memory, offset)
+    // SAFETY: kernelAt checked the offset.
+    unsafe {
+        *at = value
+    }
+}
+
+fn kernelPeek16(memory kernelMemory, offset u64) u16 {
+    discard kernelAt(memory, offset + 1)
+    const at = kernelAt(memory, offset)
+    // SAFETY: both ends of the read were checked.
+    unsafe {
+        return *pointerCast<*u16>(at)
+    }
+}
+
+fn kernelPoke16(memory kernelMemory, offset u64, value u16) void {
+    discard kernelAt(memory, offset + 1)
+    const at = kernelAt(memory, offset)
+    // SAFETY: both ends of the write were checked.
+    unsafe {
+        *pointerCast<*u16>(at) = value
+    }
+}
+
+fn kernelPeek32(memory kernelMemory, offset u64) u32 {
+    discard kernelAt(memory, offset + 3)
+    const at = kernelAt(memory, offset)
+    // SAFETY: both ends of the read were checked.
+    unsafe {
+        return *pointerCast<*u32>(at)
+    }
+}
+
+fn kernelPoke32(memory kernelMemory, offset u64, value u32) void {
+    discard kernelAt(memory, offset + 3)
+    const at = kernelAt(memory, offset)
+    // SAFETY: both ends of the write were checked.
+    unsafe {
+        *pointerCast<*u32>(at) = value
+    }
+}
+
+fn kernelPeek64(memory kernelMemory, offset u64) u64 {
+    discard kernelAt(memory, offset + 7)
+    const at = kernelAt(memory, offset)
+    // SAFETY: both ends of the read were checked.
+    unsafe {
+        return *pointerCast<*u64>(at)
+    }
+}
+
+fn kernelPoke64(memory kernelMemory, offset u64, value u64) void {
+    discard kernelAt(memory, offset + 7)
+    const at = kernelAt(memory, offset)
+    // SAFETY: both ends of the write were checked.
+    unsafe {
+        *pointerCast<*u64>(at) = value
+    }
+}
+
+fn kernelCopyIn(memory kernelMemory, offset u64, data bytes.Bytes) Result<u64, Error> {
+    const length = data.Len() else { return .Err(.Invalid) }
+    if length == 0 return .Ok(0)
+    discard kernelAt(memory, offset + length - 1)
+    const at = kernelAt(memory, offset)
+    // SAFETY: the destination range was checked against the allocation.
+    unsafe {
+        const copied = data.CopyToRaw(at, length)
+        match copied {
+            Ok: {}
+            Err(error): {
+                discard error
+                return .Err(.Invalid)
+            }
+        }
+    }
+    .Ok(length)
+}
+
+fn kernelCopyOut(memory kernelMemory, offset u64, length u64) own bytes.Bytes {
+    if length == 0 return bytes.FromText("")
+    discard kernelAt(memory, offset + length - 1)
+    const at = kernelAt(memory, offset)
+    // SAFETY: the source range was checked against the allocation.
+    unsafe {
+        const copied = bytes.CopyFromRaw(pointerCast<*const u8>(at), length) else {
+            panic("out of memory")
+        }
+        return copied
+    }
+}
+
+fn kernelText(memory kernelMemory, offset u64, limit u64) String {
+    var length u64 = 0
+    while length < limit && offset + length < memory.size &&
+        kernelPeek8(memory, offset + length) != 0 {
+        length += 1
+    }
+    const data = kernelCopyOut(memory, offset, length)
+    const value = data.Text() else { return "" }
+    value
+}
+
+fn kernelPath(value String) Result<kernelMemory, i32> {
+    const data = bytes.FromText(value)
+    const length = data.Len() else { return .Err(22) }
+    if length >= 4096 return .Err(36)
+    var at u64 = 0
+    while at < length {
+        const byte = data.At(at) else { return .Err(22) }
+        if byte == 0 return .Err(36)
+        at += 1
+    }
+    const memory = kernelAllocate(length + 1)
+    const copied = kernelCopyIn(memory, 0, data) else { return .Err(22) }
+    discard copied
+    .Ok(memory)
+}
+
+fn kernelErrno(result isize) i32 {
+    if result >= 0 || result < -4095 return 0
+    const code = i32.From(-result) else { return 5 }
+    code
+}
+
+fn kernelInt(result isize) i32 {
+    const value = i32.From(result) else { return -1 }
+    value
+}
+
+fn kernelArm() bool {
+    const name = kernelAllocate(390)
+    var result isize = 0
+    // SAFETY: struct utsname is 390 bytes, the size of the allocation.
+    unsafe {
+        result = syscall("uname", name.address)
+    }
+    if result != 0 return false
+    kernelText(name, 260, 65) == "aarch64"
+}
+
+fn kernelBits32(value i32) u32 {
+    const wide = i64.From(value)
+    const unsigned = if wide < 0 { wide + 4294967296 } else { wide }
+    const bits = u32.From(unsigned) else { return 0 }
+    bits
+}
+
+fn kernelSigned32(bits u32) i32 {
+    const wide = i64.From(bits)
+    const signed = if wide > 2147483647 { wide - 4294967296 } else { wide }
+    const value = i32.From(signed) else { return 0 }
+    value
+}
+
+fn kernelLocalAddress(path String) Result<kernelMemory, i32> {
+    const data = bytes.FromText(path)
+    const length = data.Len() else { return .Err(36) }
+    if length == 0 || length >= 108 return .Err(36)
+    var at u64 = 0
+    while at < length {
+        const byte = data.At(at) else { return .Err(36) }
+        if byte == 0 return .Err(36)
+        at += 1
+    }
+    const address = kernelAllocate(110)
+    kernelPoke16(address, 0, 1)
+    const copied = kernelCopyIn(address, 2, data) else { return .Err(36) }
+    discard copied
+    .Ok(address)
+}
+
+fn kernelWaitReadable(descriptor i32, milliseconds u64) i32 {
+    const waiting = kernelAllocate(8)
+    kernelPoke32(waiting, 0, kernelBits32(descriptor))
+    kernelPoke16(waiting, 4, 1)
+    const capped u64 = if milliseconds > 2147483647 { 2147483647 } else { milliseconds }
+    const time = kernelAllocate(16)
+    kernelPoke64(time, 0, capped / 1000)
+    kernelPoke64(time, 8, (capped % 1000) * 1000000)
+    var result isize = -4
+    while kernelErrno(result) == 4 {
+        // SAFETY: waiting holds one struct pollfd and time one struct timespec.
+        unsafe {
+            result = syscall("ppoll", waiting.address, 1, time.address, 0, 8)
+        }
+    }
+    if result < 0 return kernelErrno(result)
+    if result == 0 return 110
+    0
+}

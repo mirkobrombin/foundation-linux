@@ -5,63 +5,6 @@ import std.collections
 import std.text
 import texts
 
-extern c fn netConnectNative(
-    where String,
-    &descriptor i32
-) i32 as linux_net_connect
-
-extern c fn netOutcomeNative(descriptor i32) i32 as linux_net_outcome
-
-extern c fn netAddressNative(
-    descriptor i32,
-    which i32,
-    out *u8,
-    limit u64,
-    &count u64
-) i32 as linux_net_address
-
-extern c fn netBroadcastNative(descriptor i32) i32 as linux_net_broadcast
-
-extern c fn netSendToNative(
-    descriptor i32,
-    where String,
-    data *u8,
-    size u64
-) i32 as linux_net_send_to
-
-extern c fn netReceiveFromNative(
-    descriptor i32,
-    data *u8,
-    limit u64,
-    &count u64,
-    from *u8,
-    fromLimit u64,
-    &fromCount u64
-) i32 as linux_net_receive_from
-
-extern c fn netInterfacesNative(
-    out *u8,
-    limit u64,
-    &count u64
-) i32 as linux_net_interfaces
-
-extern c fn netInterfaceOfNative(
-    where String,
-    within i32,
-    out *u8,
-    limit u64,
-    &count u64
-) i32 as linux_net_interface_of
-
-extern c fn netReceiveDescriptorsNative(
-    descriptor i32,
-    data *u8,
-    limit u64,
-    &count u64,
-    passed *i32,
-    &passedCount u64
-) i32 as linux_net_receive_descriptors
-
 // Starts a TCP connection to a numeric `address:port` or
 // `[address]:port` and returns its descriptor at once. The descriptor
 // does not wait: watch it with `Poller.WatchWritable`, and once it is

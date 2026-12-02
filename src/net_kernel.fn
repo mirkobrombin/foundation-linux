@@ -1,0 +1,923 @@
+package linux
+
+import std.bytes
+import std.collections
+import std.format
+import std.text
+
+fn kernelDigitValue(byte u64) u64 {
+    if byte >= 48 && byte <= 57 return byte - 48
+    if byte >= 97 && byte <= 102 return byte - 87
+    if byte >= 65 && byte <= 70 return byte - 55
+    16
+}
+
+fn kernelLow8(value u64) u8 {
+    const low = u8.From(value % 256) else { return 0 }
+    low
+}
+
+fn kernelParseFour(value String, target kernelMemory, offset u64) bool {
+    const data = bytes.FromText(value)
+    const length = data.Len() else { return false }
+    var octets u64 = 0
+    var current u64 = 0
+    var digits u64 = 0
+    var at u64 = 0
+    while at < length {
+        const byte = data.At(at) else { return false }
+        if byte == 46 {
+            if digits == 0 || octets == 3 return false
+            kernelPoke8(target, offset + octets, kernelLow8(current))
+            octets += 1
+            current = 0
+            digits = 0
+            at += 1
+            continue
+        }
+        if byte < 48 || byte > 57 return false
+        if digits > 0 && current == 0 return false
+        current = current * 10 + byte - 48
+        digits += 1
+        if current > 255 return false
+        at += 1
+    }
+    if digits == 0 || octets != 3 return false
+    const last = kernelLow8(current)
+    kernelPoke8(target, offset + 3, last)
+    true
+}
+
+fn kernelParseSix(value String, target kernelMemory) bool {
+    const data = bytes.FromText(value)
+    const length = data.Len() else { return false }
+    if length == 0 return false
+    var words = kernelAllocate(16)
+    var count u64 = 0
+    var gap u64 = 99
+    var at u64 = 0
+    const first = data.At(0) else { return false }
+    if first == 58 {
+        const second = data.At(1) else { return false }
+        if second != 58 return false
+        at = 1
+    }
+    var start u64 = at
+    var current u64 = 0
+    var digits u64 = 0
+    while at < length {
+        const byte = data.At(at) else { return false }
+        const digit = kernelDigitValue(byte)
+        if digit < 16 {
+            current = current * 16 + digit
+            digits += 1
+            if digits > 4 return false
+            at += 1
+            continue
+        }
+        if byte == 58 {
+            start = at + 1
+            if digits == 0 {
+                if gap != 99 return false
+                gap = count
+                at += 1
+                continue
+            }
+            if at + 1 >= length return false
+            if count == 8 return false
+            kernelPoke8(words, count * 2, kernelLow8(current / 256))
+            kernelPoke8(words, count * 2 + 1, kernelLow8(current % 256))
+            count += 1
+            current = 0
+            digits = 0
+            at += 1
+            continue
+        }
+        if byte == 46 && count <= 6 {
+            const tail = text.Slice(value, start, length) else { return false }
+            if !kernelParseFour(tail, words, count * 2) return false
+            count += 2
+            digits = 0
+            at = length
+            break
+        }
+        return false
+    }
+    if digits > 0 {
+        if count == 8 return false
+        kernelPoke8(words, count * 2, kernelLow8(current / 256))
+        kernelPoke8(words, count * 2 + 1, kernelLow8(current % 256))
+        count += 1
+    }
+    if gap != 99 {
+        if count == 8 return false
+        const moved = count - gap
+        var index u64 = 0
+        while index < moved * 2 {
+            const from = gap * 2 + moved * 2 - 1 - index
+            const to u64 = 15 - index
+            kernelPoke8(words, to, kernelPeek8(words, from))
+            kernelPoke8(words, from, 0)
+            index += 1
+        }
+        count = 8
+    }
+    if count != 8 return false
+    var copy u64 = 0
+    while copy < 16 {
+        kernelPoke8(target, copy, kernelPeek8(words, copy))
+        copy += 1
+    }
+    true
+}
+
+fn kernelFormatFour(source kernelMemory, offset u64) String {
+    format.U8(kernelPeek8(source, offset)) + "." + format.U8(kernelPeek8(source, offset + 1)) +
+        "." + format.U8(kernelPeek8(source, offset + 2)) + "." +
+        format.U8(kernelPeek8(source, offset + 3))
+}
+
+fn kernelHexWord(value u64) String {
+    const digits = "0123456789abcdef"
+    var result = ""
+    var shift u64 = 12
+    var started = false
+    while true {
+        const digit = (value >> shift) & 15
+        if digit != 0 || started || shift == 0 {
+            started = true
+            const one = text.Slice(digits, digit, digit + 1) else { return "0" }
+            result = result + one
+        }
+        if shift == 0 break
+        shift -= 4
+    }
+    result
+}
+
+fn kernelWord(source kernelMemory, offset u64, index u64) u64 {
+    u64.From(kernelPeek8(source, offset + index * 2)) * 256 +
+        u64.From(kernelPeek8(source, offset + index * 2 + 1))
+}
+
+fn kernelFormatSix(source kernelMemory, offset u64) String {
+    var bestBase u64 = 99
+    var bestLength u64 = 0
+    var currentBase u64 = 99
+    var currentLength u64 = 0
+    var index u64 = 0
+    while index < 8 {
+        if kernelWord(source, offset, index) == 0 {
+            if currentBase == 99 {
+                currentBase = index
+                currentLength = 1
+            } else {
+                currentLength += 1
+            }
+        } else {
+            if currentBase != 99 && (bestBase == 99 || currentLength > bestLength) {
+                bestBase = currentBase
+                bestLength = currentLength
+            }
+            currentBase = 99
+        }
+        index += 1
+    }
+    if currentBase != 99 && (bestBase == 99 || currentLength > bestLength) {
+        bestBase = currentBase
+        bestLength = currentLength
+    }
+    if bestBase != 99 && bestLength < 2 {
+        bestBase = 99
+    }
+    var result = ""
+    index = 0
+    while index < 8 {
+        if bestBase != 99 && index >= bestBase && index < bestBase + bestLength {
+            if index == bestBase {
+                result = result + ":"
+            }
+            index += 1
+            continue
+        }
+        if index != 0 {
+            result = result + ":"
+        }
+        if index == 6 && bestBase == 0 &&
+            (bestLength == 6 || (bestLength == 7 && kernelWord(source, offset, 7) != 1) ||
+                (bestLength == 5 && kernelWord(source, offset, 5) == 65535)) {
+            return result + kernelFormatFour(source, offset + 12)
+        }
+        result = result + kernelHexWord(kernelWord(source, offset, index))
+        index += 1
+    }
+    if bestBase != 99 && bestBase + bestLength == 8 {
+        result = result + ":"
+    }
+    result
+}
+
+fn kernelMapped(source kernelMemory, offset u64) bool {
+    var index u64 = 0
+    while index < 10 {
+        if kernelPeek8(source, offset + index) != 0 return false
+        index += 1
+    }
+    kernelPeek8(source, offset + 10) == 255 && kernelPeek8(source, offset + 11) == 255
+}
+
+fn kernelPort(address kernelMemory) u64 {
+    u64.From(kernelPeek8(address, 2)) * 256 + u64.From(kernelPeek8(address, 3))
+}
+
+fn kernelWriteAddress(address kernelMemory) String {
+    const family = kernelPeek16(address, 0)
+    if family == 2 {
+        return kernelFormatFour(address, 4) + ":" + format.U64(kernelPort(address))
+    }
+    if family != 10 return ""
+    if kernelMapped(address, 8) {
+        return kernelFormatFour(address, 20) + ":" + format.U64(kernelPort(address))
+    }
+    "[" + kernelFormatSix(address, 8) + "]:" + format.U64(kernelPort(address))
+}
+
+fn kernelParseWhere(where String, &size u64) Result<kernelMemory, i32> {
+    const data = bytes.FromText(where)
+    const length = data.Len() else { return .Err(22) }
+    if length == 0 return .Err(22)
+    var colon = length
+    while colon > 0 {
+        const byte = data.At(colon - 1) else { return .Err(22) }
+        if byte == 58 break
+        colon -= 1
+    }
+    if colon == 0 return .Err(22)
+    const portText = text.Slice(where, colon, length) else { return .Err(22) }
+    const portLength = text.ByteLen(portText)
+    if portLength == 0 || portLength > 5 return .Err(22)
+    var port u64 = 0
+    var at u64 = 0
+    while at < portLength {
+        const byte = text.ByteAt(portText, at) else { return .Err(22) }
+        if byte < 48 || byte > 57 return .Err(22)
+        port = port * 10 + byte - 48
+        at += 1
+    }
+    if port > 65535 return .Err(22)
+    var start u64 = 0
+    var end = colon - 1
+    const opening = data.At(0) else { return .Err(22) }
+    if end > 1 && opening == 91 {
+        const closing = data.At(end - 1) else { return .Err(22) }
+        if closing == 93 {
+            start = 1
+            end -= 1
+        }
+    }
+    if end - start == 0 || end - start >= 47 return .Err(22)
+    const host = text.Slice(where, start, end) else { return .Err(22) }
+    const address = kernelAllocate(128)
+    kernelPoke8(address, 2, kernelLow8(port / 256))
+    kernelPoke8(address, 3, kernelLow8(port % 256))
+    if kernelParseFour(host, address, 4) {
+        kernelPoke16(address, 0, 2)
+        size = 16
+        return .Ok(address)
+    }
+    const six = kernelAllocate(16)
+    if kernelParseSix(host, six) {
+        kernelPoke16(address, 0, 10)
+        var index u64 = 0
+        while index < 16 {
+            kernelPoke8(address, 8 + index, kernelPeek8(six, index))
+            index += 1
+        }
+        size = 28
+        return .Ok(address)
+    }
+    .Err(22)
+}
+
+fn kernelSetOption(descriptor i32, level u64, name u64, value u32) i32 {
+    const one = kernelAllocate(4)
+    kernelPoke32(one, 0, value)
+    var result isize = 0
+    // SAFETY: one holds the four-byte option value.
+    unsafe {
+        result = syscall("setsockopt", descriptor, level, name, one.address, 4)
+    }
+    kernelErrno(result)
+}
+
+fn netConnectNative(where String, &descriptor i32) i32 {
+    descriptor = -1
+    var size u64 = 0
+    const address = kernelParseWhere(where, &size) else error { return error }
+    var result isize = 0
+    // SAFETY: socket takes only integers.
+    unsafe {
+        result = syscall("socket", kernelPeek16(address, 0), 526337, 0)
+    }
+    if result < 0 return kernelErrno(result)
+    const opened = kernelInt(result)
+    discard kernelSetOption(opened, 6, 1, 1)
+    // SAFETY: address holds size bytes of a socket address.
+    unsafe {
+        result = syscall("connect", opened, address.address, size)
+    }
+    const failed = kernelErrno(result)
+    if failed != 0 && failed != 115 {
+        kernelClose(opened)
+        return failed
+    }
+    descriptor = opened
+    0
+}
+
+fn netOutcomeNative(descriptor i32) i32 {
+    const value = kernelAllocate(4)
+    const length = kernelAllocate(4)
+    kernelPoke32(length, 0, 4)
+    var result isize = 0
+    // SAFETY: value holds four bytes and length says so.
+    unsafe {
+        result = syscall("getsockopt", descriptor, 1, 4, value.address, length.address)
+    }
+    if result < 0 return kernelErrno(result)
+    kernelSigned32(kernelPeek32(value, 0))
+}
+
+fn kernelCopyText(value String, out *u8, limit u64) u64 {
+    const data = bytes.FromText(value)
+    const length = data.Len() else { return 0 }
+    if length == 0 || length >= limit return 0
+    // SAFETY: the caller hands limit writable bytes and length is below it.
+    unsafe {
+        const copied = data.CopyToRaw(out, length)
+        match copied {
+            Ok: {}
+            Err(error): {
+                discard error
+                return 0
+            }
+        }
+    }
+    length
+}
+
+fn netAddressNative(descriptor i32, which i32, out *u8, limit u64, &count u64) i32 {
+    count = 0
+    const address = kernelAllocate(128)
+    const size = kernelAllocate(4)
+    kernelPoke32(size, 0, 128)
+    var result isize = 0
+    // SAFETY: address holds 128 bytes and size says so.
+    unsafe {
+        if which == 0 {
+            result = syscall("getsockname", descriptor, address.address, size.address)
+        } else {
+            result = syscall("getpeername", descriptor, address.address, size.address)
+        }
+    }
+    if result < 0 return kernelErrno(result)
+    const written = kernelCopyText(kernelWriteAddress(address), out, limit)
+    count = written
+    if written == 0 return 97
+    0
+}
+
+fn netBroadcastNative(descriptor i32) i32 {
+    kernelSetOption(descriptor, 1, 6, 1)
+}
+
+fn netSendToNative(descriptor i32, where String, data *u8, size u64) i32 {
+    var length u64 = 0
+    const address = kernelParseWhere(where, &length) else error { return error }
+    if kernelPeek16(address, 0) == 2 {
+        const mine = kernelAllocate(128)
+        const ownSize = kernelAllocate(4)
+        kernelPoke32(ownSize, 0, 128)
+        var named isize = 0
+        // SAFETY: own holds 128 bytes and ownSize says so.
+        unsafe {
+            named = syscall("getsockname", descriptor, mine.address, ownSize.address)
+        }
+        if named == 0 && kernelPeek16(mine, 0) == 10 {
+            const portHigh = kernelPeek8(address, 2)
+            const portLow = kernelPeek8(address, 3)
+            var octet u64 = 0
+            while octet < 4 {
+                kernelPoke8(address, 20 + octet, kernelPeek8(address, 4 + octet))
+                octet += 1
+            }
+            var clear u64 = 4
+            while clear < 20 {
+                kernelPoke8(address, clear, 0)
+                clear += 1
+            }
+            kernelPoke16(address, 0, 10)
+            kernelPoke8(address, 2, portHigh)
+            kernelPoke8(address, 3, portLow)
+            kernelPoke8(address, 18, 255)
+            kernelPoke8(address, 19, 255)
+            length = 28
+        }
+    }
+    var result isize = -4
+    while kernelErrno(result) == 4 {
+        // SAFETY: the caller hands size readable bytes; address holds length bytes.
+        unsafe {
+            result = syscall("sendto", descriptor, data, size, 16384, address.address, length)
+        }
+    }
+    kernelErrno(result)
+}
+
+fn netReceiveFromNative(
+    descriptor i32,
+    data *u8,
+    limit u64,
+    &count u64,
+    from *u8,
+    fromLimit u64,
+    &fromCount u64
+) i32 {
+    count = 0
+    fromCount = 0
+    const address = kernelAllocate(128)
+    const size = kernelAllocate(4)
+    kernelPoke32(size, 0, 128)
+    var result isize = -4
+    while kernelErrno(result) == 4 {
+        // SAFETY: the caller hands limit writable bytes; address holds 128 bytes.
+        unsafe {
+            result = syscall("recvfrom", descriptor, data, limit, 0, address.address, size.address)
+        }
+    }
+    if result < 0 return kernelErrno(result)
+    const got = u64.From(result) else { return 5 }
+    count = got
+    fromCount = kernelCopyText(kernelWriteAddress(address), from, fromLimit)
+    0
+}
+
+struct kernelAddressEntry {
+    name String
+    flags u32
+    family u8
+    prefix u8
+    address own bytes.Bytes
+}
+
+fn kernelAlign4(value u64) u64 {
+    (value + 3) / 4 * 4
+}
+
+fn kernelRouteDump(request u16, &code i32) own collections.List<own bytes.Bytes> {
+    var messages = collections.NewList<own bytes.Bytes>()
+    var opened isize = 0
+    // SAFETY: socket takes only integers.
+    unsafe {
+        opened = syscall("socket", 16, 524291, 0)
+    }
+    if opened < 0 {
+        code = kernelErrno(opened)
+        return messages
+    }
+    const descriptor = kernelInt(opened)
+    const ask = kernelAllocate(20)
+    kernelPoke32(ask, 0, 20)
+    kernelPoke16(ask, 4, request)
+    kernelPoke16(ask, 6, 769)
+    kernelPoke32(ask, 8, 1)
+    const target = kernelAllocate(12)
+    kernelPoke16(target, 0, 16)
+    var sent isize = 0
+    // SAFETY: ask is a whole request and target a whole sockaddr_nl.
+    unsafe {
+        sent = syscall("sendto", descriptor, ask.address, 20, 0, target.address, 12)
+    }
+    if sent < 0 {
+        code = kernelErrno(sent)
+        kernelClose(descriptor)
+        return messages
+    }
+    const buffer = kernelAllocate(65536)
+    var done = false
+    while !done {
+        var got isize = -4
+        while kernelErrno(got) == 4 {
+            // SAFETY: buffer holds 65536 bytes.
+            unsafe {
+                got = syscall("recvfrom", descriptor, buffer.address, 65536, 0, 0, 0)
+            }
+        }
+        if got < 0 {
+            code = kernelErrno(got)
+            break
+        }
+        const filled = u64.From(got) else { break }
+        if filled == 0 break
+        var offset u64 = 0
+        while offset + 16 <= filled {
+            const length = u64.From(kernelPeek32(buffer, offset))
+            const kind = kernelPeek16(buffer, offset + 4)
+            if length < 16 || offset + length > filled {
+                done = true
+                break
+            }
+            if kind == 3 {
+                done = true
+                break
+            }
+            if kind == 2 {
+                const failure = kernelSigned32(kernelPeek32(buffer, offset + 16))
+                code = if failure < 0 { -failure } else { 5 }
+                done = true
+                break
+            }
+            messages.PushFront(kernelCopyOut(buffer, offset, length))
+            offset += kernelAlign4(length)
+        }
+    }
+    kernelClose(descriptor)
+    var ordered = collections.NewList<own bytes.Bytes>()
+    while !messages.IsEmpty() {
+        match messages.PopFront() {
+            None: {}
+            Some(message): ordered.PushFront($message)
+        }
+    }
+    ordered
+}
+
+fn kernelByteAt(data bytes.Bytes, index u64) u64 {
+    const value = data.At(index) else { return 0 }
+    value
+}
+
+fn kernelBytes16(data bytes.Bytes, index u64) u64 {
+    kernelByteAt(data, index) | (kernelByteAt(data, index + 1) << 8)
+}
+
+fn kernelBytes32(data bytes.Bytes, index u64) u64 {
+    kernelBytes16(data, index) | (kernelBytes16(data, index + 2) << 16)
+}
+
+fn kernelBytesText(data bytes.Bytes, start u64, end u64) String {
+    var stop = start
+    while stop < end && kernelByteAt(data, stop) != 0 {
+        stop += 1
+    }
+    const part = data.Slice(start, stop) else { return "" }
+    const value = part.Text() else { return "" }
+    value
+}
+
+fn kernelInterfaces(&code i32) String {
+    var table = "\n"
+    var failure i32 = 0
+    var messages = kernelRouteDump(18, &failure)
+    code = failure
+    while !messages.IsEmpty() {
+        const message = match messages.PopFront() {
+            None: {
+                break
+            }
+            Some(value): value
+        }
+        const length = message.Len() else { continue }
+        if kernelBytes16(message, 4) != 16 || length < 32 continue
+        const index = kernelBytes32(message, 20)
+        const flags = kernelBytes32(message, 24)
+        var name = ""
+        var at u64 = 32
+        while at + 4 <= length {
+            const size = kernelBytes16(message, at)
+            if size < 4 break
+            if kernelBytes16(message, at + 2) == 3 {
+                name = kernelBytesText(message, at + 4, at + size)
+            }
+            at += kernelAlign4(size)
+        }
+        table = table + format.U64(index) + "\t" + format.U64(flags) + "\t" + name + "\n"
+    }
+    table
+}
+
+fn kernelDecimal(value String) u64 {
+    var result u64 = 0
+    var at u64 = 0
+    const length = text.ByteLen(value)
+    while at < length {
+        const byte = text.ByteAt(value, at) else { return result }
+        if byte < 48 || byte > 57 return result
+        result = result * 10 + byte - 48
+        at += 1
+    }
+    result
+}
+
+fn kernelInterfaceFacts(table String, index u64, &name String, &flags u32) void {
+    const key = "\n" + format.U64(index) + "\t"
+    const found = match text.Find(table, key) {
+        None: {
+            return
+        }
+        Some(value): value
+    }
+    const start = found + text.ByteLen(key)
+    const rest = text.Slice(table, start, text.ByteLen(table)) else { return }
+    const tab = match text.Find(rest, "\t") {
+        None: {
+            return
+        }
+        Some(value): value
+    }
+    const end = match text.Find(rest, "\n") {
+        None: {
+            return
+        }
+        Some(value): value
+    }
+    if tab >= end return
+    const bits = text.Slice(rest, 0, tab) else { return }
+    const label = text.Slice(rest, tab + 1, end) else { return }
+    const value = u32.From(kernelDecimal(bits)) else { return }
+    flags = value
+    name = label
+}
+
+fn kernelAddresses(&code i32) own collections.List<own kernelAddressEntry> {
+    var entries = collections.NewList<own kernelAddressEntry>()
+    var failure i32 = 0
+    const links = kernelInterfaces(&failure)
+    if failure != 0 {
+        code = failure
+        return entries
+    }
+    var messages = kernelRouteDump(22, &failure)
+    code = failure
+    var reversed = collections.NewList<own kernelAddressEntry>()
+    while !messages.IsEmpty() {
+        const message = match messages.PopFront() {
+            None: {
+                break
+            }
+            Some(value): value
+        }
+        const length = message.Len() else { continue }
+        if kernelBytes16(message, 4) != 20 || length < 24 continue
+        const family = u8.From(kernelByteAt(message, 16)) else { continue }
+        if family != 2 && family != 10 continue
+        const prefix = u8.From(kernelByteAt(message, 17)) else { continue }
+        const index = kernelBytes32(message, 20)
+        var name = ""
+        var flags u32 = 0
+        kernelInterfaceFacts(links, index, &name, &flags)
+        const width u64 = if family == 2 { 4 } else { 16 }
+        var address = bytes.FromText("")
+        var local = bytes.FromText("")
+        var label = ""
+        var at u64 = 24
+        while at + 4 <= length {
+            const size = kernelBytes16(message, at)
+            if size < 4 break
+            const kind = kernelBytes16(message, at + 2)
+            if kind == 1 && size - 4 == width {
+                const piece = message.Slice(at + 4, at + 4 + width) else { break }
+                address = piece
+            }
+            if kind == 2 && size - 4 == width {
+                const piece = message.Slice(at + 4, at + 4 + width) else { break }
+                local = piece
+            }
+            if kind == 3 && family == 2 {
+                label = kernelBytesText(message, at + 4, at + size)
+            }
+            at += kernelAlign4(size)
+        }
+        const localLength = local.Len() else { continue }
+        const chosen = if family == 2 && localLength == width { local } else { address }
+        const chosenLength = chosen.Len() else { continue }
+        if chosenLength != width continue
+        if label != "" {
+            name = label
+        }
+        reversed.PushFront(own kernelAddressEntry {
+            name = name flags = flags family = family prefix = prefix address = chosen
+        })
+    }
+    while !reversed.IsEmpty() {
+        match reversed.PopFront() {
+            None: {}
+            Some(entry): entries.PushFront($entry)
+        }
+    }
+    entries
+}
+
+fn kernelEntryText(entry kernelAddressEntry) String {
+    const memory = kernelAllocate(16)
+    const copied = kernelCopyIn(memory, 0, entry.address) else { return "" }
+    discard copied
+    if entry.family == 2 return kernelFormatFour(memory, 0)
+    kernelFormatSix(memory, 0)
+}
+
+fn netInterfacesNative(out *u8, limit u64, &count u64) i32 {
+    count = 0
+    var code i32 = 0
+    var entries = kernelAddresses(&code)
+    if code != 0 return code
+    var listing = ""
+    while !entries.IsEmpty() {
+        const entry = match entries.PopFront() {
+            None: {
+                break
+            }
+            Some(value): value
+        }
+        if (entry.flags & 1) == 0 continue
+        const running = if (entry.flags & 64) != 0 { "1" } else { "0" }
+        listing = listing + entry.name + "\t" + kernelEntryText(entry) + "\t" +
+            format.U8(entry.prefix) + "\t" + running + "\n"
+    }
+    const length = text.ByteLen(listing)
+    if length == 0 return 0
+    if length >= limit return 105
+    const written = kernelCopyText(listing, out, limit)
+    count = written
+    0
+}
+
+fn kernelWanted(where String, target kernelMemory) i32 {
+    const data = bytes.FromText(where)
+    const length = data.Len() else { return 22 }
+    if length == 0 || length > 54 return 22
+    var start u64 = 0
+    var end = length
+    const first = data.At(0) else { return 22 }
+    if first == 91 {
+        var closing u64 = 1
+        while closing < length {
+            const byte = data.At(closing) else { return 22 }
+            if byte == 93 break
+            closing += 1
+        }
+        if closing == length return 22
+        start = 1
+        end = closing
+    } else {
+        var colons u64 = 0
+        var firstColon u64 = 0
+        var at u64 = 0
+        while at < length {
+            const byte = data.At(at) else { return 22 }
+            if byte == 58 {
+                if colons == 0 {
+                    firstColon = at
+                }
+                colons += 1
+            }
+            at += 1
+        }
+        if colons == 1 {
+            end = firstColon
+        }
+    }
+    if end <= start || end - start > 46 return 22
+    const host = text.Slice(where, start, end) else { return 22 }
+    const four = kernelAllocate(4)
+    if kernelParseFour(host, four, 0) {
+        kernelPoke8(target, 10, 255)
+        kernelPoke8(target, 11, 255)
+        var index u64 = 0
+        while index < 4 {
+            kernelPoke8(target, 12 + index, kernelPeek8(four, index))
+            index += 1
+        }
+        return 0
+    }
+    if kernelParseSix(host, target) return 0
+    22
+}
+
+fn kernelMaskByte(within i32, family u8, prefix u8, index u64) u64 {
+    if within == 0 return 255
+    const base u64 = if family == 2 { 12 } else { 0 }
+    if index < base return 255
+    const covered = (index - base) * 8
+    const bits = u64.From(prefix)
+    if bits >= covered + 8 return 255
+    if bits <= covered return 0
+    (65280 >> (bits - covered)) & 255
+}
+
+fn netInterfaceOfNative(where String, within i32, out *u8, limit u64, &count u64) i32 {
+    count = 0
+    const wanted = kernelAllocate(16)
+    const parsed = kernelWanted(where, wanted)
+    if parsed != 0 return parsed
+    var code i32 = 0
+    var entries = kernelAddresses(&code)
+    if code != 0 return code
+    while !entries.IsEmpty() {
+        const entry = match entries.PopFront() {
+            None: {
+                break
+            }
+            Some(value): value
+        }
+        const held = kernelAllocate(16)
+        const offset u64 = if entry.family == 2 { 12 } else { 0 }
+        if entry.family == 2 {
+            kernelPoke8(held, 10, 255)
+            kernelPoke8(held, 11, 255)
+        }
+        const copied = kernelCopyIn(held, offset, entry.address) else { continue }
+        discard copied
+        var matched = true
+        var index u64 = 0
+        while index < 16 {
+            const mask = kernelMaskByte(within, entry.family, entry.prefix, index)
+            const left = u64.From(kernelPeek8(held, index)) & mask
+            const right = u64.From(kernelPeek8(wanted, index)) & mask
+            if left != right {
+                matched = false
+                break
+            }
+            index += 1
+        }
+        if matched {
+            const length = text.ByteLen(entry.name)
+            if length < limit {
+                count = kernelCopyText(entry.name, out, limit)
+            }
+            return 0
+        }
+    }
+    0
+}
+
+fn netReceiveDescriptorsNative(
+    descriptor i32,
+    data *u8,
+    limit u64,
+    &count u64,
+    passed *i32,
+    &passedCount u64
+) i32 {
+    count = 0
+    passedCount = 0
+    const part = kernelAllocate(16)
+    const control = kernelAllocate(128)
+    const message = kernelAllocate(56)
+    // SAFETY: the pointers stored are live for the call: data from the caller, part and control here.
+    unsafe {
+        kernelPoke64(part, 0, 0)
+        kernelPoke64(part, 8, limit)
+        *pointerCast<**u8>(kernelAt(part, 0)) = data
+        *pointerCast<**u8>(kernelAt(message, 16)) = part.address
+        kernelPoke64(message, 24, 1)
+        *pointerCast<**u8>(kernelAt(message, 32)) = control.address
+        kernelPoke64(message, 40, 128)
+    }
+    var result isize = -4
+    while kernelErrno(result) == 4 {
+        // SAFETY: message describes buffers that live for the call.
+        unsafe {
+            result = syscall("recvmsg", descriptor, message.address, 1073741824)
+        }
+    }
+    if result < 0 return kernelErrno(result)
+    const got = u64.From(result) else { return 5 }
+    count = got
+    const controlLength = kernelPeek64(message, 40)
+    var header u64 = 0
+    var held u64 = 0
+    while header + 16 <= controlLength && header + 16 <= 128 {
+        const length = kernelPeek64(control, header)
+        if length < 16 || header + length > 128 break
+        if kernelPeek32(control, header + 8) == 1 && kernelPeek32(control, header + 12) == 1 {
+            var at u64 = 16
+            while at + 4 <= length {
+                const one = kernelSigned32(kernelPeek32(control, header + at))
+                if held < 28 {
+                    // SAFETY: the caller hands room for 28 descriptors.
+                    unsafe {
+                        *(passed + usize.From(held)) = one
+                    }
+                    held += 1
+                } else {
+                    kernelClose(one)
+                }
+                at += 4
+            }
+        }
+        header += (length + 7) / 8 * 8
+    }
+    passedCount = held
+    0
+}

@@ -322,3 +322,57 @@ test "a socket pair carries bytes and a descriptor both ways" {
     CloseDescriptor(ends.Second)
     CloseDescriptor(pipe.Reader)
 }
+
+fn kernelSixText(value String) String {
+    const memory = kernelAllocate(16)
+    if !kernelParseSix(value, memory) return ""
+    kernelFormatSix(memory, 0)
+}
+
+fn kernelFourText(value String) String {
+    const memory = kernelAllocate(4)
+    if !kernelParseFour(value, memory, 0) return ""
+    kernelFormatFour(memory, 0)
+}
+
+test "address text reads and writes as the C library does" {
+    expect(kernelSixText("::") == "::")
+    expect(kernelSixText("::1") == "::1")
+    expect(kernelSixText("1::") == "1::")
+    expect(kernelSixText("fe80::1") == "fe80::1")
+    expect(kernelSixText("2001:db8::") == "2001:db8::")
+    expect(kernelSixText("2001:db8:0:0:1:0:0:1") == "2001:db8::1:0:0:1")
+    expect(kernelSixText("2001:0:0:1:0:0:0:1") == "2001:0:0:1::1")
+    expect(kernelSixText("::ffff:1.2.3.4") == "::ffff:1.2.3.4")
+    expect(kernelSixText("::1.2.3.4") == "::1.2.3.4")
+    expect(kernelSixText("::ffff:0:1.2.3.4") == "::ffff:0:102:304")
+    expect(kernelSixText("1:2:3:4:5:6:7:8") == "1:2:3:4:5:6:7:8")
+    expect(kernelSixText("1:0:3:4:5:6:7:8") == "1:0:3:4:5:6:7:8")
+    expect(kernelSixText("0:0:0:0:0:1:0:0") == "::1:0:0")
+    expect(kernelSixText("ABCD:EF01::") == "abcd:ef01::")
+    expect(kernelSixText("::0.0.0.2") == "::2")
+    expect(kernelSixText("1:2:3:4:5:6:1.2.3.4") == "1:2:3:4:5:6:102:304")
+    expect(kernelSixText("::ffff:0.0.0.0") == "::ffff:0.0.0.0")
+    expect(kernelSixText("64:ff9b::1.2.3.4") == "64:ff9b::102:304")
+    expect(kernelSixText(":") == "")
+    expect(kernelSixText("1:::2") == "")
+    expect(kernelSixText("1::2::3") == "")
+    expect(kernelSixText("12345::") == "")
+    expect(kernelSixText("1:2:3:4:5:6:7:8:9") == "")
+    expect(kernelSixText("::g") == "")
+    expect(kernelSixText("1:2:3:4:5:6:7::8") == "")
+    expect(kernelSixText(" ::1") == "")
+    expect(kernelSixText("1:2") == "")
+    expect(kernelFourText("0.0.0.0") == "0.0.0.0")
+    expect(kernelFourText("1.2.3.4") == "1.2.3.4")
+    expect(kernelFourText("255.255.255.255") == "255.255.255.255")
+    expect(kernelFourText("10.0.0.1") == "10.0.0.1")
+    expect(kernelFourText("256.1.1.1") == "")
+    expect(kernelFourText("1.2.3") == "")
+    expect(kernelFourText("1.2.3.4.5") == "")
+    expect(kernelFourText("01.2.3.4") == "")
+    expect(kernelFourText("1..2.3") == "")
+    expect(kernelFourText("a.b.c.d") == "")
+    expect(kernelFourText("1.2.3.4 ") == "")
+    expect(kernelFourText("") == "")
+}

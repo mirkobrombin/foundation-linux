@@ -2,43 +2,6 @@ package linux
 
 import std.bytes
 
-extern c fn socketOpenNative(kind i32) i32 as linux_socket_open
-
-extern c fn socketCloseNative(descriptor i32) void as linux_socket_close
-
-extern c fn socketBindLocalNative(
-    descriptor i32,
-    path String
-) i32 as linux_socket_bind_local
-
-extern c fn socketConnectLocalNative(
-    descriptor i32,
-    path String
-) i32 as linux_socket_connect_local
-
-extern c fn socketBindPacketNative(
-    descriptor i32,
-    interfaceIndex i32
-) i32 as linux_socket_bind_packet
-
-extern c fn socketBindRouteNative(descriptor i32) i32 as linux_socket_bind_route
-
-extern c fn socketSendNative(
-    descriptor i32,
-    kind i32,
-    interfaceIndex i32,
-    data *const u8,
-    length u64
-) i32 as linux_socket_send
-
-extern c fn socketReceiveNative(
-    descriptor i32,
-    data *u8,
-    limit u64,
-    wait u64,
-    &count u64
-) i32 as linux_socket_receive
-
 // A datagram socket of a kind the standard library does not open: a Unix
 // one, a packet one bound to an interface, or a route netlink one. It is
 // closed when its owner goes away.
