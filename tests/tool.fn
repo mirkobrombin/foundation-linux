@@ -91,3 +91,28 @@ test "how a tool ended reads as Go words it" {
     expect(killed.ExitCode == 137 && killed.Signal == 9)
     expect(killed.Text() == "signal: killed")
 }
+
+test "a script without an interpreter line, odd bytes and large input" {
+    var write = scripted("printf 'echo from script\\n' > \"$1\"; chmod +x \"$1\"")
+    write.Arguments = "sh\0-c\0printf 'echo from script\\n' > \"$1\"; chmod +x \"$1\"\0sh\0/tmp/linux-tool-script\0"
+    expect(finished(write).Succeeded())
+    const plain = finished(NewTool("/tmp/linux-tool-script", "linux-tool-script\0"))
+    expect(plain.Output == "from script\n" && plain.Succeeded())
+    const odd = finished(scripted("printf 'a\\377b\\303'"))
+    expect(odd.Output == "a?b?")
+    var large = ""
+    var line = 0
+    while line < 20000 {
+        large = large + "0123456789abcdef\n"
+        line += 1
+    }
+    var echo = scripted("cat")
+    echo.Input = text.Copy(large)
+    echo.Limit = 1000000
+    const echoed = finished(echo)
+    expect(echoed.Output == large && echoed.Succeeded())
+    var early = scripted("head -c 10 > /dev/null")
+    early.Input = text.Copy(large)
+    const stopped = finished(early)
+    expect(stopped.Succeeded())
+}

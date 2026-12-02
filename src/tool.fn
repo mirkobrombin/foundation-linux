@@ -5,21 +5,6 @@ import std.text
 
 extern c fn environmentNative() String as linux_environment
 
-extern c fn runToolNative(
-    path String,
-    arguments String,
-    environment String,
-    input String,
-    limit u64,
-    allowed u64,
-    split u32,
-    &outputLength u64,
-    &exitStatus i32,
-    &timedOut u32,
-    &status i32,
-    &signal i32
-) String as linux_run_tool
-extern c fn findProgramNative(name String) String as linux_find_program
 extern c fn setEnvironmentNative(
     name String,
     value String
@@ -93,51 +78,21 @@ struct ToolEnd {
 //
 // It stops this thread until the tool ends or runs out of time.
 fn RunTool(tool Tool) Result<ToolEnd, Error> {
-    var outputLength u64 = 0
-    var exitStatus i32 = 0
-    var timedOut u32 = 0
-    var status i32 = 0
-    var signal i32 = 0
-    var split u32 = 0
-    if tool.Split {
-        split = 1
+    match toolRun(tool) {
+        Ok(end): {
+            return .Ok(end)
+        }
+        Err(code): {
+            return .Err(errorFor(code))
+        }
     }
-    const printed = runToolNative(
-        tool.Program,
-        tool.Arguments,
-        tool.Environment,
-        tool.Input,
-        tool.Limit,
-        tool.Timeout,
-        split,
-        &outputLength,
-        &exitStatus,
-        &timedOut,
-        &status,
-        &signal
-    )
-    if status != 0 return .Err(errorFor(status))
-    const size = text.ByteLen(printed)
-    const output = text.Slice(printed, 0, outputLength) else {
-        return .Err(.Invalid)
-    }
-    const errors = text.Slice(printed, outputLength, size) else {
-        return .Err(.Invalid)
-    }
-    .Ok(ToolEnd {
-        ExitCode = exitStatus
-        Output = output
-        Errors = errors
-        TimedOut = timedOut != 0
-        Signal = signal
-    })
 }
 
 // Returns the file a program name stands for: the first one in PATH that
 // can be run, or the name itself when it holds a slash. Nothing when
 // there is none.
 fn FindProgram(name String) String {
-    findProgramNative(name)
+    toolFind(name)
 }
 
 // Returns the environment of this program as it is now, as

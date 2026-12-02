@@ -1,0 +1,369 @@
+package linux
+
+import std.bytes
+import std.env
+import std.text
+
+fn toolRune(memory kernelMemory, at u64, end u64) u64 {
+    const first = u64.From(kernelPeek8(memory, at))
+    if first == 0 return 0
+    if first < 128 return 1
+    var width u64 = 0
+    if first >= 194 && first <= 223 {
+        width = 2
+    }
+    if first >= 224 && first <= 239 {
+        width = 3
+    }
+    if first >= 240 && first <= 244 {
+        width = 4
+    }
+    if width == 0 || width > end - at return 0
+    var index u64 = 1
+    while index < width {
+        if (u64.From(kernelPeek8(memory, at + index)) & 192) != 128 return 0
+        index += 1
+    }
+    const second = u64.From(kernelPeek8(memory, at + 1))
+    if width == 3 && first == 224 && second < 160 return 0
+    if width == 3 && first == 237 && second > 159 return 0
+    if width == 4 && first == 240 && second < 144 return 0
+    if width == 4 && first == 244 && second > 143 return 0
+    width
+}
+
+fn toolText(memory kernelMemory, length u64) String {
+    var at u64 = 0
+    while at < length {
+        const width = toolRune(memory, at, length)
+        if width == 0 {
+            kernelPoke8(memory, at, 63)
+            at += 1
+        } else {
+            at += width
+        }
+    }
+    const data = kernelCopyOut(memory, 0, length)
+    const value = data.Text() else { return "" }
+    value
+}
+
+fn toolRunnable(path String) bool {
+    const name = kernelPath(path) else { return false }
+    const facts = kernelAllocate(256)
+    var allowed isize = 0
+    var stated isize = 0
+    // SAFETY: name is NUL-terminated and facts holds a whole struct statx.
+    unsafe {
+        allowed = syscall("faccessat", -100, name.address, 1, 0)
+        stated = syscall("statx", -100, name.address, 0, 1, facts.address)
+    }
+    if allowed != 0 || stated != 0 return false
+    (kernelPeek16(facts, 28) & 61440) == 32768
+}
+
+fn toolFind(name String) String {
+    if name == "" return ""
+    if spawnHasSlash(name) {
+        if toolRunnable(name) return text.Copy(name)
+        return ""
+    }
+    var path = "/usr/sbin:/sbin:/usr/bin:/bin"
+    match env.Get("PATH") {
+        Ok(found): {
+            match found {
+                Some(value): {
+                    path = value
+                }
+                None: {}
+            }
+        }
+        Err(error): {
+            discard error
+        }
+    }
+    var rest = path
+    while rest != "" {
+        var entry = rest
+        rest = ""
+        match text.Find(entry, ":") {
+            Some(at): {
+                const after = text.Slice(entry, at + 1, text.ByteLen(entry)) else { return "" }
+                const before = text.Slice(entry, 0, at) else { return "" }
+                rest = after
+                entry = before
+            }
+            None: {}
+        }
+        if entry != "" {
+            const candidate = entry + "/" + name
+            if toolRunnable(candidate) return candidate
+        }
+    }
+    ""
+}
+
+fn toolUnblock(descriptor i32) void {
+    // SAFETY: fcntl with F_GETFL and F_SETFL takes only integers.
+    unsafe {
+        const flags = syscall("fcntl", descriptor, 3, 0)
+        if flags >= 0 {
+            discard syscall("fcntl", descriptor, 4, flags | 2048)
+        }
+    }
+}
+
+fn toolFeed(descriptor i32, data kernelMemory, offset u64, size u64) isize {
+    const set = kernelAllocate(8)
+    const before = kernelAllocate(8)
+    const pending = kernelAllocate(8)
+    const zero = kernelAllocate(16)
+    kernelPoke64(set, 0, 4096)
+    var result isize = 0
+    // SAFETY: the sets are eight bytes, the size the kernel is told.
+    unsafe {
+        discard syscall("rt_sigprocmask", 0, set.address, before.address, 8)
+        discard syscall("rt_sigpending", pending.address, 8)
+    }
+    const already = (kernelPeek64(pending, 0) & 4096) != 0
+    result = spawnWrite(descriptor, kernelAt(data, offset), size)
+    if kernelErrno(result) == 32 && !already {
+        // SAFETY: zero is a whole struct timespec of zero, so the wait does not block.
+        unsafe {
+            discard syscall("rt_sigtimedwait", set.address, 0, zero.address, 8)
+        }
+    }
+    // SAFETY: before holds the mask this thread had.
+    unsafe {
+        discard syscall("rt_sigprocmask", 2, before.address, 0, 8)
+    }
+    result
+}
+
+fn toolDrain(&descriptor i32, current i32, buffer kernelMemory, limit u64, count u64, spill kernelMemory) u64 {
+    descriptor = current
+    var kept = count
+    while true {
+        const room = kept < limit
+        var want u64 = 4096
+        if room {
+            want = limit - kept
+            if want > 65536 {
+                want = 65536
+            }
+        }
+        var got isize = 0
+        // SAFETY: the read lands inside buffer from kept, or inside spill, for want bytes.
+        unsafe {
+            if room {
+                got = syscall("read", current, kernelAt(buffer, kept), want)
+            } else {
+                got = syscall("read", current, spill.address, want)
+            }
+        }
+        const failure = kernelErrno(got)
+        if failure == 4 continue
+        if failure == 11 return kept
+        if got <= 0 {
+            kernelClose(current)
+            descriptor = -1
+            return kept
+        }
+        if room {
+            const added = u64.From(got) else { return kept }
+            kept += added
+        }
+    }
+    kept
+}
+
+fn toolNow() u64 {
+    monotonicMicrosecondsNative() / 1000
+}
+
+fn toolCloseAll(first i32, second i32, third i32, fourth i32, fifth i32, sixth i32) void {
+    if first >= 0 {
+        kernelClose(first)
+    }
+    if second >= 0 {
+        kernelClose(second)
+    }
+    if third >= 0 {
+        kernelClose(third)
+    }
+    if fourth >= 0 {
+        kernelClose(fourth)
+    }
+    if fifth >= 0 {
+        kernelClose(fifth)
+    }
+    if sixth >= 0 {
+        kernelClose(sixth)
+    }
+}
+
+fn toolRun(tool Tool) Result<ToolEnd, i32> {
+    const program = toolFind(tool.Program)
+    if program == "" {
+        if tool.Program == "" || text.ByteLen(tool.Program) >= 4096 return .Err(22)
+        return .Err(2)
+    }
+    var environment = text.Copy(tool.Environment)
+    if environment == "" {
+        environment = Environment()
+    }
+    const prepared = spawnSimple(program, tool.Arguments, environment) else error { return .Err(error) }
+    var plan = prepared
+    plan.useShell = true
+    var feedRead i32 = -1
+    var feedWrite i32 = -1
+    var outRead i32 = -1
+    var outWrite i32 = -1
+    var errRead i32 = -1
+    var errWrite i32 = -1
+    var failure = spawnPipe(&feedRead, &feedWrite)
+    if failure == 0 {
+        failure = spawnPipe(&outRead, &outWrite)
+    }
+    if failure == 0 && tool.Split {
+        failure = spawnPipe(&errRead, &errWrite)
+    }
+    if failure != 0 {
+        toolCloseAll(feedRead, feedWrite, outRead, outWrite, errRead, errWrite)
+        return .Err(failure)
+    }
+    plan.input = feedRead
+    plan.output = outWrite
+    plan.errors = if tool.Split { errWrite } else { outWrite }
+    var child i32 = 0
+    failure = spawnStart(plan, &child)
+    kernelClose(feedRead)
+    kernelClose(outWrite)
+    if errWrite >= 0 {
+        kernelClose(errWrite)
+    }
+    if failure != 0 {
+        toolCloseAll(feedWrite, outRead, errRead, -1, -1, -1)
+        return .Err(failure)
+    }
+    toolUnblock(feedWrite)
+    toolUnblock(outRead)
+    if errRead >= 0 {
+        toolUnblock(errRead)
+    }
+    const input = bytes.FromText(tool.Input)
+    const inputLength = input.Len() else { return .Err(22) }
+    const inputCopy = kernelAllocate(inputLength + 1)
+    const copied = kernelCopyIn(inputCopy, 0, input) else { return .Err(22) }
+    discard copied
+    const printed = kernelAllocate(tool.Limit + 1)
+    const complained = kernelAllocate(tool.Limit + 1)
+    const spill = kernelAllocate(4096)
+    const watched = kernelAllocate(24)
+    const pause = kernelAllocate(16)
+    var printedCount u64 = 0
+    var complainedCount u64 = 0
+    var fed u64 = 0
+    var deadline u64 = 0
+    var waited = false
+    var timedOut = false
+    var exitStatus i32 = 0
+    var signal i32 = 0
+    if tool.Timeout > 0 {
+        deadline = toolNow() + tool.Timeout
+    }
+    if inputLength == 0 {
+        kernelClose(feedWrite)
+        feedWrite = -1
+    }
+    while true {
+        if feedWrite >= 0 {
+            const put = toolFeed(feedWrite, inputCopy, fed, inputLength - fed)
+            if put > 0 {
+                const wrote = u64.From(put) else { return .Err(5) }
+                fed += wrote
+            }
+            const putFailure = kernelErrno(put)
+            if fed >= inputLength || (put < 0 && putFailure != 11 && putFailure != 4) {
+                kernelClose(feedWrite)
+                feedWrite = -1
+            }
+        }
+        if outRead >= 0 {
+            var still = outRead
+            printedCount = toolDrain(&still, outRead, printed, tool.Limit, printedCount, spill)
+            outRead = still
+        }
+        if errRead >= 0 {
+            var still = errRead
+            complainedCount = toolDrain(&still, errRead, complained, tool.Limit, complainedCount, spill)
+            errRead = still
+        }
+        if !waited {
+            var ended i32 = 0
+            var code i32 = 0
+            var number i32 = 0
+            discard spawnWait(child, false, &ended, &code, &number)
+            if ended == child {
+                waited = true
+                exitStatus = code
+                signal = number
+                if number != 0 {
+                    exitStatus = 128 + number
+                }
+                if deadline == 0 || !timedOut {
+                    deadline = toolNow() + 5000
+                }
+            }
+        }
+        if waited && outRead < 0 && errRead < 0 break
+        if deadline != 0 && toolNow() >= deadline {
+            if waited break
+            if !timedOut {
+                timedOut = true
+                // SAFETY: kill takes only a process id and a signal.
+                unsafe {
+                    discard syscall("kill", child, 9)
+                }
+                deadline = toolNow() + 5000
+            }
+        }
+        var count u64 = 0
+        if feedWrite >= 0 {
+            kernelPoke32(watched, count * 8, kernelBits32(feedWrite))
+            kernelPoke16(watched, count * 8 + 4, 4)
+            kernelPoke16(watched, count * 8 + 6, 0)
+            count += 1
+        }
+        if outRead >= 0 {
+            kernelPoke32(watched, count * 8, kernelBits32(outRead))
+            kernelPoke16(watched, count * 8 + 4, 1)
+            kernelPoke16(watched, count * 8 + 6, 0)
+            count += 1
+        }
+        if errRead >= 0 {
+            kernelPoke32(watched, count * 8, kernelBits32(errRead))
+            kernelPoke16(watched, count * 8 + 4, 1)
+            kernelPoke16(watched, count * 8 + 6, 0)
+            count += 1
+        }
+        var milliseconds u64 = 20
+        if waited && count > 0 {
+            milliseconds = 100
+        }
+        kernelPoke64(pause, 0, 0)
+        kernelPoke64(pause, 8, milliseconds * 1000000)
+        // SAFETY: watched holds count pollfd entries and pause one struct timespec.
+        unsafe {
+            discard syscall("ppoll", watched.address, count, pause.address, 0, 8)
+        }
+    }
+    toolCloseAll(feedWrite, outRead, errRead, -1, -1, -1)
+    .Ok(ToolEnd {
+        ExitCode = exitStatus
+        Output = toolText(printed, printedCount)
+        Errors = toolText(complained, complainedCount)
+        TimedOut = timedOut
+        Signal = signal
+    })
+}

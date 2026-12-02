@@ -1,0 +1,494 @@
+package linux
+
+import std.bytes
+import std.text
+
+struct spawnVector {
+    text kernelMemory
+    items kernelMemory
+    count u64
+}
+
+struct spawnPlan {
+    path kernelMemory
+    arguments spawnVector
+    environment spawnVector
+    shellPath kernelMemory
+    shellArguments kernelMemory
+    useShell bool
+    directory kernelMemory
+    hasDirectory bool
+    input i32
+    output i32
+    errors i32
+    cgroup i32
+    newSession bool
+    hasIdentity bool
+    user u64
+    group u64
+    groups kernelMemory
+    groupCount u64
+    passed kernelMemory
+    passedCount u64
+    listenAt u64
+    hasNice bool
+    nice i64
+    policy i64
+    priority i64
+    ioPriority i64
+}
+
+fn spawnVectorFrom(value String, extra u64) spawnVector {
+    const data = bytes.FromText(value)
+    const length = data.Len() else { panic("text too large") }
+    var entries u64 = 0
+    var at u64 = 0
+    while at < length {
+        if kernelByteAt(data, at) == 0 {
+            entries += 1
+        }
+        at += 1
+    }
+    const open = length > 0 && kernelByteAt(data, length - 1) != 0
+    if open {
+        entries += 1
+    }
+    const held = kernelAllocate(length + 1)
+    const copied = kernelCopyIn(held, 0, data) else { panic("out of memory") }
+    discard copied
+    const items = kernelAllocate((entries + extra + 1) * 8)
+    var count u64 = 0
+    var start u64 = 0
+    at = 0
+    while at <= length && count < entries {
+        if at == length || kernelByteAt(data, at) == 0 {
+            // SAFETY: start lies inside text, which ends with a NUL byte.
+            unsafe {
+                *pointerCast<**u8>(kernelAt(items, count * 8)) = kernelAt(held, start)
+            }
+            count += 1
+            start = at + 1
+        }
+        at += 1
+    }
+    spawnVector { text = held items = items count = count }
+}
+
+fn spawnWrite(descriptor i32, data *u8, size u64) isize {
+    var result isize = -4
+    while kernelErrno(result) == 4 {
+        // SAFETY: the caller hands size readable bytes.
+        unsafe {
+            result = syscall("write", descriptor, data, size)
+        }
+    }
+    result
+}
+
+fn spawnFail(report i32, slot kernelMemory, code i32) void {
+    kernelPoke32(slot, 0, kernelBits32(code))
+    discard spawnWrite(report, slot.address, 4)
+    // SAFETY: exit_group ends this process and takes only a status.
+    unsafe {
+        discard syscall("exit_group", 127)
+    }
+}
+
+fn spawnResetSignals(handler kernelMemory) void {
+    var number u64 = 1
+    while number <= 64 {
+        if number != 9 && number != 19 {
+            // SAFETY: handler is a zeroed struct sigaction, which asks for the default handler.
+            unsafe {
+                discard syscall("rt_sigaction", number, handler.address, 0, 8)
+            }
+        }
+        number += 1
+    }
+    // SAFETY: handler starts with eight zero bytes, an empty signal set.
+    unsafe {
+        discard syscall("rt_sigprocmask", 2, handler.address, 0, 8)
+    }
+}
+
+fn spawnSchedule(plan spawnPlan, parameter kernelMemory) void {
+    if !plan.hasNice && plan.policy < 0 && plan.ioPriority < 0 return
+    var raw isize = 0
+    var io isize = 0
+    var policy isize = 0
+    var current isize = 0
+    // SAFETY: these calls take integers and the four-byte sched_param in parameter.
+    unsafe {
+        raw = syscall("getpriority", 0, 0)
+        io = syscall("ioprio_get", 1, 0)
+        policy = syscall("sched_getscheduler", 0)
+        current = syscall("sched_getparam", 0, parameter.address)
+    }
+    if raw < 0 || io < 0 || policy < 0 || current != 0 return
+    const twenty i64 = 20
+    const originalNice = twenty - i64.From(raw)
+    const originalIo = i64.From(io)
+    const originalPolicy = i64.From(policy) & 1073741823
+    const originalPriority = i64.From(kernelSigned32(kernelPeek32(parameter, 0)))
+    var nice = originalNice
+    var ioPriority = originalIo
+    var wantedPolicy = originalPolicy
+    var priority = originalPriority
+    if plan.hasNice {
+        nice = plan.nice
+    }
+    if plan.ioPriority >= 0 {
+        ioPriority = plan.ioPriority
+    }
+    if plan.policy >= 0 {
+        wantedPolicy = plan.policy
+        priority = plan.priority
+        if plan.policy == 1 || plan.policy == 2 {
+            wantedPolicy = wantedPolicy | 1073741824
+        }
+    }
+    if spawnScheduleWrite(parameter, wantedPolicy, priority, nice, ioPriority) return
+    discard spawnScheduleWrite(parameter, originalPolicy, originalPriority, originalNice, originalIo)
+}
+
+fn spawnScheduleWrite(parameter kernelMemory, policy i64, priority i64, nice i64, io i64) bool {
+    kernelPoke32(parameter, 0, kernelBits32(kernelNarrow(priority)))
+    var result isize = 0
+    // SAFETY: parameter holds a whole sched_param; the rest take integers.
+    unsafe {
+        result = syscall("sched_setscheduler", 0, policy, parameter.address)
+        if result == 0 {
+            result = syscall("setpriority", 0, 0, nice)
+        }
+        if result == 0 {
+            result = syscall("ioprio_set", 1, 0, io)
+        }
+    }
+    result == 0
+}
+
+fn kernelNarrow(value i64) i32 {
+    const narrow = i32.From(value) else { return 0 }
+    narrow
+}
+
+fn spawnDuplicate(descriptor i32, above u64) isize {
+    var result isize = 0
+    // SAFETY: fcntl with F_DUPFD_CLOEXEC takes only integers.
+    unsafe {
+        result = syscall("fcntl", descriptor, 1030, above)
+    }
+    result
+}
+
+fn spawnNumber(memory kernelMemory, offset u64, value u64) void {
+    var digits u64 = 1
+    var rest = value / 10
+    while rest > 0 {
+        digits += 1
+        rest = rest / 10
+    }
+    var left = value
+    var index = digits
+    while index > 0 {
+        index -= 1
+        kernelPoke8(memory, offset + index, kernelLow8(48 + left % 10))
+        left = left / 10
+    }
+    kernelPoke8(memory, offset + digits, 0)
+}
+
+fn spawnChild(plan spawnPlan, reportWrite i32, slot kernelMemory, scratch kernelMemory, sources kernelMemory) void {
+    spawnResetSignals(scratch)
+    const above = plan.passedCount + 11
+    const moved = spawnDuplicate(reportWrite, above)
+    if moved < 0 {
+        // SAFETY: exit_group ends this process and takes only a status.
+        unsafe {
+            discard syscall("exit_group", 127)
+        }
+    }
+    const report = kernelInt(moved)
+    spawnSchedule(plan, scratch)
+    var result isize = 0
+    if plan.newSession {
+        // SAFETY: setsid takes no arguments.
+        unsafe {
+            discard syscall("setsid")
+        }
+    }
+    if plan.hasIdentity {
+        // SAFETY: groups holds groupCount four-byte group ids.
+        unsafe {
+            result = syscall("setgroups", plan.groupCount, plan.groups.address)
+            if result == 0 {
+                result = syscall("setgid", plan.group)
+            }
+            if result == 0 {
+                result = syscall("setuid", plan.user)
+            }
+        }
+        if result != 0 {
+            spawnFail(report, slot, kernelErrno(result))
+        }
+    }
+    if plan.hasDirectory {
+        // SAFETY: directory is NUL-terminated.
+        unsafe {
+            result = syscall("chdir", plan.directory.address)
+        }
+        if result != 0 {
+            spawnFail(report, slot, kernelErrno(result))
+        }
+    }
+    var index u64 = 0
+    while index < 3 {
+        var source i32 = plan.input
+        if index == 1 {
+            source = plan.output
+        }
+        if index == 2 {
+            source = plan.errors
+        }
+        if source < 0 {
+            kernelPoke64(scratch, 16, 7815273878500238383)
+            kernelPoke64(scratch, 24, 108)
+            // SAFETY: scratch holds "/dev/null" with its NUL byte from offset 16.
+            unsafe {
+                result = syscall("openat", -100, kernelAt(scratch, 16), 524290, 0)
+            }
+        } else {
+            result = spawnDuplicate(source, above)
+        }
+        if result < 0 {
+            spawnFail(report, slot, kernelErrno(result))
+        }
+        kernelPoke32(sources, index * 4, kernelBits32(kernelInt(result)))
+        index += 1
+    }
+    index = 0
+    while index < plan.passedCount {
+        result = spawnDuplicate(kernelSigned32(kernelPeek32(plan.passed, index * 4)), above)
+        if result < 0 {
+            spawnFail(report, slot, kernelErrno(result))
+        }
+        kernelPoke32(sources, (index + 3) * 4, kernelBits32(kernelInt(result)))
+        index += 1
+    }
+    index = 0
+    while index < plan.passedCount + 3 {
+        // SAFETY: dup3 takes only descriptors and flags.
+        unsafe {
+            result = syscall("dup3", kernelSigned32(kernelPeek32(sources, index * 4)), index, 0)
+        }
+        if result < 0 {
+            spawnFail(report, slot, kernelErrno(result))
+        }
+        index += 1
+    }
+    // SAFETY: close_range takes only integers.
+    unsafe {
+        result = syscall("close_range", plan.passedCount + 3, kernelAllDescriptors(), 4)
+    }
+    if result != 0 {
+        var descriptor = plan.passedCount + 3
+        while descriptor < 4096 {
+            // SAFETY: fcntl with F_GETFD and F_SETFD takes only integers.
+            unsafe {
+                const flags = syscall("fcntl", descriptor, 1, 0)
+                if flags >= 0 {
+                    discard syscall("fcntl", descriptor, 2, flags | 1)
+                }
+            }
+            descriptor += 1
+        }
+    }
+    if plan.listenAt != 0 {
+        var process isize = 0
+        // SAFETY: getpid takes no arguments.
+        unsafe {
+            process = syscall("getpid")
+        }
+        const number = u64.From(process) else { return }
+        spawnNumber(plan.environment.text, plan.listenAt, number)
+    }
+    // SAFETY: path is NUL-terminated and both vectors end with a null entry.
+    unsafe {
+        result = syscall("execve", plan.path.address, plan.arguments.items.address, plan.environment.items.address)
+    }
+    if kernelErrno(result) == 8 && plan.useShell {
+        // SAFETY: the shell vector ends with a null entry.
+        unsafe {
+            result = syscall("execve", plan.shellPath.address, plan.shellArguments.address, plan.environment.items.address)
+        }
+    }
+    spawnFail(report, slot, kernelErrno(result))
+}
+
+fn spawnPipe(&reader i32, &writer i32) i32 {
+    reader = -1
+    writer = -1
+    const ends = kernelAllocate(8)
+    var result isize = 0
+    // SAFETY: ends holds two descriptors.
+    unsafe {
+        result = syscall("pipe2", ends.address, 524288)
+    }
+    if result != 0 return kernelErrno(result)
+    reader = kernelSigned32(kernelPeek32(ends, 0))
+    writer = kernelSigned32(kernelPeek32(ends, 4))
+    0
+}
+
+fn spawnStart(plan spawnPlan, &process i32) i32 {
+    process = 0
+    var reportRead i32 = -1
+    var reportWrite i32 = -1
+    const piped = spawnPipe(&reportRead, &reportWrite)
+    if piped != 0 return piped
+    const slot = kernelAllocate(8)
+    const scratch = kernelAllocate(64)
+    const sources = kernelAllocate((plan.passedCount + 3) * 4)
+    const clone = kernelAllocate(88)
+    kernelPoke64(clone, 0, 8589934592)
+    kernelPoke64(clone, 32, 17)
+    var child isize = 0
+    if plan.cgroup < 0 {
+        // SAFETY: clone with only SIGCHLD duplicates the process like fork.
+        unsafe {
+            child = syscall("clone", 17, 0, 0, 0, 0)
+        }
+    } else {
+        const group = u64.From(plan.cgroup) else { return 22 }
+        kernelPoke64(clone, 80, group)
+        // SAFETY: clone holds a whole struct clone_args of 88 bytes.
+        unsafe {
+            child = syscall("clone3", clone.address, 88)
+        }
+    }
+    if child == 0 {
+        spawnChild(plan, reportWrite, slot, scratch, sources)
+        // SAFETY: exit_group ends this process and takes only a status.
+        unsafe {
+            discard syscall("exit_group", 127)
+        }
+    }
+    kernelClose(reportWrite)
+    if child < 0 {
+        kernelClose(reportRead)
+        return kernelErrno(child)
+    }
+    var got isize = -4
+    while kernelErrno(got) == 4 {
+        // SAFETY: slot holds four bytes.
+        unsafe {
+            got = syscall("read", reportRead, slot.address, 4)
+        }
+    }
+    kernelClose(reportRead)
+    const started = kernelInt(child)
+    if got == 4 {
+        var ended i32 = 0
+        var code i32 = 0
+        var signal i32 = 0
+        discard spawnWait(started, true, &ended, &code, &signal)
+        const reported = kernelSigned32(kernelPeek32(slot, 0))
+        if reported != 0 return reported
+        return 5
+    }
+    process = started
+    0
+}
+
+fn spawnWait(child i32, block bool, &ended i32, &code i32, &signal i32) i32 {
+    ended = 0
+    code = 0
+    signal = 0
+    const status = kernelAllocate(4)
+    const flags u64 = if block { 0 } else { 1 }
+    var found isize = -4
+    while kernelErrno(found) == 4 {
+        // SAFETY: status holds one int.
+        unsafe {
+            found = syscall("wait4", child, status.address, flags, 0)
+        }
+    }
+    if found < 0 {
+        const failure = kernelErrno(found)
+        if failure == 10 return 0
+        return failure
+    }
+    if found == 0 return 0
+    ended = kernelInt(found)
+    const value = kernelPeek32(status, 0)
+    const low = value & 127
+    if low == 0 {
+        code = kernelSigned32((value >> 8) & 255)
+        return 0
+    }
+    if low != 127 {
+        signal = kernelSigned32(low)
+    }
+    0
+}
+
+fn spawnSimple(path String, arguments String, environment String) Result<spawnPlan, i32> {
+    if path == "" return .Err(22)
+    const program = kernelPath(path) else error { return .Err(error) }
+    const vector = spawnVectorFrom(arguments, 0)
+    if vector.count == 0 return .Err(22)
+    const shellPath = kernelPath("/bin/sh") else error { return .Err(error) }
+    const shell = kernelAllocate((vector.count + 2) * 8)
+    kernelPointerAt(shell, 0, shellPath)
+    kernelPointerAt(shell, 8, program)
+    var index u64 = 1
+    while index < vector.count {
+        kernelPoke64(shell, (index + 1) * 8, kernelPeek64(vector.items, index * 8))
+        index += 1
+    }
+    .Ok(spawnPlan {
+        path = program
+        arguments = vector
+        environment = spawnVectorFrom(environment, 0)
+        shellPath = shellPath
+        shellArguments = shell
+        useShell = false
+        directory = kernelAllocate(1)
+        hasDirectory = false
+        input = -1
+        output = -1
+        errors = -1
+        cgroup = -1
+        newSession = false
+        hasIdentity = false
+        user = 0
+        group = 0
+        groups = kernelAllocate(4)
+        groupCount = 0
+        passed = kernelAllocate(4)
+        passedCount = 0
+        listenAt = 0
+        hasNice = false
+        nice = 0
+        policy = -1
+        priority = 0
+        ioPriority = -1
+    })
+}
+
+fn spawnHasSlash(value String) bool {
+    match text.Find(value, "/") {
+        Some(at): {
+            discard at
+            return true
+        }
+        None: {
+            return false
+        }
+    }
+}
+
+fn kernelAllDescriptors() u64 {
+    const all u64 = 4294967295
+    all
+}
