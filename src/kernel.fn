@@ -245,3 +245,47 @@ fn kernelWaitReadable(descriptor i32, milliseconds u64) i32 {
     if result == 0 return 110
     0
 }
+
+fn kernelReadWhole(path String, limit u64) Result<own bytes.Bytes, i32> {
+    const name = kernelPath(path) else error { return .Err(error) }
+    var result isize = 0
+    // SAFETY: name is NUL-terminated.
+    unsafe {
+        result = syscall("openat", -100, name.address, 524288, 0)
+    }
+    if result < 0 return .Err(kernelErrno(result))
+    const descriptor = kernelInt(result)
+    const chunk = kernelAllocate(65536)
+    const opened = bytes.NewBuilder(limit) else {
+        kernelClose(descriptor)
+        return .Err(12)
+    }
+    var built = opened
+    while true {
+        var got isize = -4
+        while kernelErrno(got) == 4 {
+            // SAFETY: chunk holds 65536 bytes.
+            unsafe {
+                got = syscall("read", descriptor, chunk.address, 65536)
+            }
+        }
+        if got < 0 {
+            kernelClose(descriptor)
+            return .Err(kernelErrno(got))
+        }
+        const count = u64.From(got) else { break }
+        if count == 0 break
+        const added = built.Write(kernelCopyOut(chunk, 0, count))
+        match added {
+            Ok: {}
+            Err(error): {
+                discard error
+                kernelClose(descriptor)
+                return .Err(27)
+            }
+        }
+    }
+    kernelClose(descriptor)
+    const data = built.Finish() else { return .Err(12) }
+    .Ok(data)
+}

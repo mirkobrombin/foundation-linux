@@ -1,0 +1,405 @@
+package linux
+
+import std.bytes
+import std.text
+
+fn kernelSocketKind(kind i32) u64 {
+    if kind == 2 return 526338
+    if kind == 3 return 526341
+    526337
+}
+
+fn kernelListenFinish(descriptor i32, kind i32, backlog i32, &out i32) i32 {
+    if kind != 2 {
+        var result isize = 0
+        // SAFETY: listen takes only integers.
+        unsafe {
+            result = syscall("listen", descriptor, backlog)
+        }
+        if result != 0 {
+            kernelClose(descriptor)
+            return kernelErrno(result)
+        }
+    }
+    out = descriptor
+    0
+}
+
+fn kernelUnixAddress(path String, &length u64) Result<kernelMemory, i32> {
+    const data = bytes.FromText(path)
+    const size = data.Len() else { return .Err(36) }
+    if size == 0 || size >= 108 return .Err(36)
+    var at u64 = 0
+    while at < size {
+        const byte = data.At(at) else { return .Err(36) }
+        if byte == 0 return .Err(36)
+        at += 1
+    }
+    const address = kernelAllocate(110)
+    kernelPoke16(address, 0, 1)
+    const copied = kernelCopyIn(address, 2, data) else { return .Err(36) }
+    discard copied
+    const first = data.At(0) else { return .Err(36) }
+    if first == 64 {
+        kernelPoke8(address, 2, 0)
+        length = size + 2
+        return .Ok(address)
+    }
+    length = size + 3
+    .Ok(address)
+}
+
+fn kernelBindTo(descriptor i32, address kernelMemory, length u64) i32 {
+    var result isize = 0
+    // SAFETY: address holds length bytes of a socket address.
+    unsafe {
+        result = syscall("bind", descriptor, address.address, length)
+    }
+    kernelErrno(result)
+}
+
+fn listenLocalNative(path String, kind i32, backlog i32, &descriptor i32) i32 {
+    var length u64 = 0
+    const address = kernelUnixAddress(path, &length) else error { return error }
+    var result isize = 0
+    // SAFETY: socket takes only integers.
+    unsafe {
+        result = syscall("socket", 1, kernelSocketKind(kind), 0)
+    }
+    if result < 0 return kernelErrno(result)
+    const opened = kernelInt(result)
+    const bound = kernelBindTo(opened, address, length)
+    if bound != 0 {
+        kernelClose(opened)
+        return bound
+    }
+    var out i32 = -1
+    const finished = kernelListenFinish(opened, kind, backlog, &out)
+    descriptor = out
+    finished
+}
+
+fn listenInternetNative(where String, kind i32, backlog i32, &descriptor i32) i32 {
+    const data = bytes.FromText(where)
+    const total = data.Len() else { return 22 }
+    if total == 0 || total >= 128 return 22
+    var colon = total
+    while colon > 0 {
+        const byte = data.At(colon - 1) else { return 22 }
+        if byte == 58 break
+        colon -= 1
+    }
+    if colon == 0 return 22
+    const portText = text.Slice(where, colon, total) else { return 22 }
+    const portLength = text.ByteLen(portText)
+    if portLength == 0 || portLength > 5 return 22
+    var port u64 = 0
+    var index u64 = 0
+    while index < portLength {
+        const byte = text.ByteAt(portText, index) else { return 22 }
+        if byte < 48 || byte > 57 return 22
+        port = port * 10 + byte - 48
+        index += 1
+    }
+    if port > 65535 return 22
+    var start u64 = 0
+    var end = colon - 1
+    const opening = data.At(0) else { return 22 }
+    if end > 1 && opening == 91 {
+        const closing = data.At(end - 1) else { return 22 }
+        if closing == 93 {
+            start = 1
+            end -= 1
+        }
+    }
+    const host = text.Slice(where, start, end) else { return 22 }
+    const six = kernelAllocate(28)
+    kernelPoke16(six, 0, 10)
+    kernelPoke8(six, 2, kernelLow8(port >> 8))
+    kernelPoke8(six, 3, kernelLow8(port))
+    const four = kernelAllocate(16)
+    kernelPoke16(four, 0, 2)
+    kernelPoke8(four, 2, kernelLow8(port >> 8))
+    kernelPoke8(four, 3, kernelLow8(port))
+    var family u64 = 10
+    if host != "" {
+        if kernelParseFour(host, four, 4) {
+            family = 2
+        } else {
+            const parsed = kernelAllocate(16)
+            if !kernelParseSix(host, parsed) return 22
+            var copy u64 = 0
+            while copy < 16 {
+                kernelPoke8(six, 8 + copy, kernelPeek8(parsed, copy))
+                copy += 1
+            }
+        }
+    }
+    var result isize = 0
+    // SAFETY: socket takes only integers.
+    unsafe {
+        result = syscall("socket", family, kernelSocketKind(kind), 0)
+    }
+    if result < 0 && family == 10 && host == "" {
+        family = 2
+        // SAFETY: socket takes only integers.
+        unsafe {
+            result = syscall("socket", family, kernelSocketKind(kind), 0)
+        }
+    }
+    if result < 0 return kernelErrno(result)
+    const opened = kernelInt(result)
+    if family == 10 && host == "" {
+        discard kernelSetOption(opened, 41, 26, 0)
+    }
+    discard kernelSetOption(opened, 1, 2, 1)
+    var bound i32 = 0
+    if family == 2 {
+        bound = kernelBindTo(opened, four, 16)
+    } else {
+        bound = kernelBindTo(opened, six, 28)
+    }
+    if bound != 0 {
+        kernelClose(opened)
+        return bound
+    }
+    var out i32 = -1
+    const finished = kernelListenFinish(opened, kind, backlog, &out)
+    descriptor = out
+    finished
+}
+
+fn listenAcceptNative(
+    descriptor i32,
+    &connection i32,
+    &process i32,
+    &user u32,
+    &group u32,
+    &known i32
+) i32 {
+    connection = -1
+    process = 0
+    user = 0
+    group = 0
+    known = 0
+    var result isize = -4
+    while kernelErrno(result) == 4 {
+        // SAFETY: accept4 is given no address memory.
+        unsafe {
+            result = syscall("accept4", descriptor, 0, 0, 524288)
+        }
+    }
+    if result < 0 return kernelErrno(result)
+    const accepted = kernelInt(result)
+    const peer = kernelAllocate(12)
+    const length = kernelAllocate(4)
+    kernelPoke32(length, 0, 12)
+    var asked isize = 0
+    // SAFETY: peer holds a struct ucred and length says so.
+    unsafe {
+        asked = syscall("getsockopt", accepted, 1, 17, peer.address, length.address)
+    }
+    if asked == 0 && kernelPeek32(length, 0) == 12 {
+        process = kernelSigned32(kernelPeek32(peer, 0))
+        user = kernelPeek32(peer, 4)
+        group = kernelPeek32(peer, 8)
+        known = 1
+    }
+    connection = accepted
+    0
+}
+
+fn listenCredentialsNative(descriptor i32) i32 {
+    kernelSetOption(descriptor, 1, 16, 1)
+}
+
+fn listenReceiveNative(
+    descriptor i32,
+    data *u8,
+    limit u64,
+    &count u64,
+    &process i32,
+    &user u32,
+    &group u32,
+    &known i32
+) i32 {
+    count = 0
+    process = 0
+    user = 0
+    group = 0
+    known = 0
+    const part = kernelAllocate(16)
+    const control = kernelAllocate(1024)
+    const message = kernelAllocate(56)
+    // SAFETY: data is the caller's buffer of limit bytes and lives for the call.
+    unsafe {
+        *pointerCast<**u8>(kernelAt(part, 0)) = data
+    }
+    kernelPoke64(part, 8, limit)
+    kernelPointerAt(message, 16, part)
+    kernelPoke64(message, 24, 1)
+    kernelPointerAt(message, 32, control)
+    kernelPoke64(message, 40, 1024)
+    var result isize = -4
+    while kernelErrno(result) == 4 {
+        // SAFETY: message describes buffers that live for the call.
+        unsafe {
+            result = syscall("recvmsg", descriptor, message.address, 1073741824)
+        }
+    }
+    if result < 0 return kernelErrno(result)
+    const got = u64.From(result) else { return 5 }
+    count = got
+    const controlLength = kernelPeek64(message, 40)
+    var header u64 = 0
+    while header + 16 <= controlLength && header + 16 <= 1024 {
+        const length = kernelPeek64(control, header)
+        if length < 16 || header + length > 1024 break
+        if kernelPeek32(control, header + 8) == 1 {
+            const kind = kernelPeek32(control, header + 12)
+            if kind == 2 && length >= 28 {
+                process = kernelSigned32(kernelPeek32(control, header + 16))
+                user = kernelPeek32(control, header + 20)
+                group = kernelPeek32(control, header + 24)
+                known = 1
+            }
+            if kind == 1 {
+                var at u64 = 16
+                while at + 4 <= length {
+                    kernelClose(kernelSigned32(kernelPeek32(control, header + at)))
+                    at += 4
+                }
+            }
+        }
+        header += (length + 7) / 8 * 8
+    }
+    0
+}
+
+fn adoptOrphansNative() i32 {
+    var result isize = 0
+    // SAFETY: prctl takes only integers here.
+    unsafe {
+        result = syscall("prctl", 36, 1, 0, 0, 0)
+    }
+    kernelErrno(result)
+}
+
+fn lockMemoryNative(onDemand u32) i32 {
+    const flags u64 = if onDemand != 0 { 7 } else { 3 }
+    var result isize = 0
+    // SAFETY: mlockall takes only flags.
+    unsafe {
+        result = syscall("mlockall", flags)
+    }
+    kernelErrno(result)
+}
+
+fn keepCtrlAltDelNative() i32 {
+    const first u64 = 4276215469
+    const second u64 = 672274793
+    var result isize = 0
+    // SAFETY: reboot with RB_DISABLE_CAD only changes how Ctrl+Alt+Del is handled.
+    unsafe {
+        result = syscall("reboot", first, second, 0, 0)
+    }
+    kernelErrno(result)
+}
+
+fn connectLocalNative(path String, milliseconds u64, &descriptor i32) i32 {
+    var length u64 = 0
+    const address = kernelUnixAddress(path, &length) else error { return error }
+    var result isize = 0
+    // SAFETY: socket takes only integers.
+    unsafe {
+        result = syscall("socket", 1, 524289, 0)
+    }
+    if result < 0 return kernelErrno(result)
+    const opened = kernelInt(result)
+    const limit = kernelAllocate(16)
+    kernelPoke64(limit, 0, milliseconds / 1000)
+    kernelPoke64(limit, 8, (milliseconds % 1000) * 1000)
+    var failed i32 = 0
+    // SAFETY: limit is a whole struct timeval and address holds length bytes.
+    unsafe {
+        failed = kernelErrno(syscall("setsockopt", opened, 1, 20, limit.address, 16))
+        if failed == 0 {
+            failed = kernelErrno(syscall("setsockopt", opened, 1, 21, limit.address, 16))
+        }
+        if failed == 0 {
+            failed = kernelErrno(syscall("connect", opened, address.address, length))
+        }
+    }
+    if failed != 0 {
+        kernelClose(opened)
+        return failed
+    }
+    descriptor = opened
+    0
+}
+
+fn listenSendLocalNative(descriptor i32, path String, data *u8, size u64) i32 {
+    var length u64 = 0
+    const address = kernelUnixAddress(path, &length) else error { return error }
+    var result isize = -4
+    while kernelErrno(result) == 4 {
+        // SAFETY: the caller hands size readable bytes; address holds length bytes.
+        unsafe {
+            result = syscall("sendto", descriptor, data, size, 16384, address.address, length)
+        }
+    }
+    kernelErrno(result)
+}
+
+fn listenReceiveLocalNative(
+    descriptor i32,
+    data *u8,
+    limit u64,
+    &count u64,
+    from *u8,
+    fromLimit u64,
+    &fromCount u64
+) i32 {
+    count = 0
+    fromCount = 0
+    const address = kernelAllocate(110)
+    const size = kernelAllocate(4)
+    kernelPoke32(size, 0, 110)
+    var result isize = -4
+    while kernelErrno(result) == 4 {
+        // SAFETY: the caller hands limit writable bytes; address holds 110 bytes.
+        unsafe {
+            result = syscall("recvfrom", descriptor, data, limit, 0, address.address, size.address)
+        }
+    }
+    if result < 0 return kernelErrno(result)
+    const got = u64.From(result) else { return 5 }
+    count = got
+    const named = u64.From(kernelPeek32(size, 0))
+    if named <= 2 return 0
+    var length = named - 2
+    if length > 108 {
+        length = 108
+    }
+    if kernelPeek8(address, 2) == 0 {
+        if length > fromLimit {
+            length = fromLimit
+        }
+        if length > 0 {
+            kernelPoke8(address, 2, 64)
+            kernelCopyToRaw(address, 2, from, length)
+        }
+        fromCount = length
+        return 0
+    }
+    var end u64 = 0
+    while end < length && kernelPeek8(address, 2 + end) != 0 {
+        end += 1
+    }
+    if end > fromLimit {
+        end = fromLimit
+    }
+    kernelCopyToRaw(address, 2, from, end)
+    fromCount = end
+    0
+}

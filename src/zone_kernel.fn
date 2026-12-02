@@ -1,0 +1,538 @@
+package linux
+
+import std.bytes
+import std.env
+import std.text
+
+struct zoneRule {
+    standard i64
+    daylight i64
+    hasDaylight bool
+    dated bool
+    startKind u64
+    startA i64
+    startB i64
+    startC i64
+    startTime i64
+    endKind u64
+    endA i64
+    endB i64
+    endC i64
+    endTime i64
+}
+
+fn zoneFloorDivide(value i64, by i64) i64 {
+    var quotient = value / by
+    if value % by != 0 && value < 0 {
+        quotient -= 1
+    }
+    quotient
+}
+
+fn zoneFloorModulo(value i64, by i64) i64 {
+    value - zoneFloorDivide(value, by) * by
+}
+
+fn zoneDaysFromCivil(year i64, month i64, day i64) i64 {
+    const shifted = if month <= 2 { year - 1 } else { year }
+    const era = zoneFloorDivide(shifted, 400)
+    const yearOfEra = shifted - era * 400
+    const monthIndex = if month > 2 { month - 3 } else { month + 9 }
+    const dayOfYear = (monthIndex * 153 + 2) / 5 + day - 1
+    const dayOfEra = yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear
+    era * 146097 + dayOfEra - 719468
+}
+
+fn zoneCivil(days i64, &year i64, &month i64, &day i64) void {
+    const moved = days + 719468
+    const era = zoneFloorDivide(moved, 146097)
+    const dayOfEra = moved - era * 146097
+    const yearOfEra = (dayOfEra - dayOfEra / 1460 + dayOfEra / 36524 - dayOfEra / 146096) / 365
+    const dayOfYear = dayOfEra - (yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100)
+    const monthIndex = (dayOfYear * 5 + 2) / 153
+    day = dayOfYear - (monthIndex * 153 + 2) / 5 + 1
+    const civilMonth = if monthIndex < 10 { monthIndex + 3 } else { monthIndex - 9 }
+    month = civilMonth
+    const carry i64 = if civilMonth <= 2 { 1 } else { 0 }
+    year = yearOfEra + era * 400 + carry
+}
+
+fn zoneLeap(year i64) bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn zoneBig32(data bytes.Bytes, at u64) i64 {
+    const value = (kernelByteAt(data, at) << 24) | (kernelByteAt(data, at + 1) << 16) |
+        (kernelByteAt(data, at + 2) << 8) | kernelByteAt(data, at + 3)
+    const wide = i64.From(value) else { return 0 }
+    if wide > 2147483647 return wide - 4294967296
+    wide
+}
+
+fn zoneBigUnsigned32(data bytes.Bytes, at u64) i64 {
+    const value = (kernelByteAt(data, at) << 24) | (kernelByteAt(data, at + 1) << 16) |
+        (kernelByteAt(data, at + 2) << 8) | kernelByteAt(data, at + 3)
+    const wide = i64.From(value) else { return 0 }
+    wide
+}
+
+fn zoneBig64(data bytes.Bytes, at u64) i64 {
+    zoneBig32(data, at) * 4294967296 + zoneBigUnsigned32(data, at + 4)
+}
+
+fn zoneCount(data bytes.Bytes, at u64) u64 {
+    const value = zoneBigUnsigned32(data, at)
+    const count = u64.From(value) else { return 0 }
+    count
+}
+
+fn zoneBlockSize(data bytes.Bytes, header u64, width u64) u64 {
+    const standard = zoneCount(data, header + 20)
+    const universal = zoneCount(data, header + 24)
+    const leaps = zoneCount(data, header + 28)
+    const times = zoneCount(data, header + 32)
+    const types = zoneCount(data, header + 36)
+    const characters = zoneCount(data, header + 40)
+    times * width + times + types * 6 + characters + leaps * (width + 4) + standard + universal
+}
+
+fn zoneAt(cursor kernelMemory) u64 {
+    kernelPeek64(cursor, 0)
+}
+
+fn zoneMove(cursor kernelMemory, step u64) void {
+    kernelPoke64(cursor, 0, kernelPeek64(cursor, 0) + step)
+}
+
+fn zonePeek(data bytes.Bytes, length u64, cursor kernelMemory) u64 {
+    const at = zoneAt(cursor)
+    if at >= length return 256
+    kernelByteAt(data, at)
+}
+
+fn zoneDigits(data bytes.Bytes, length u64, cursor kernelMemory) i64 {
+    var value i64 = 0
+    while true {
+        const byte = zonePeek(data, length, cursor)
+        if byte < 48 || byte > 57 break
+        const digit = i64.From(byte - 48) else { return value }
+        value = value * 10 + digit
+        zoneMove(cursor, 1)
+    }
+    value
+}
+
+fn zoneClock(data bytes.Bytes, length u64, cursor kernelMemory) i64 {
+    var sign i64 = 1
+    const first = zonePeek(data, length, cursor)
+    if first == 45 {
+        sign = -1
+        zoneMove(cursor, 1)
+    }
+    if first == 43 {
+        zoneMove(cursor, 1)
+    }
+    var total = zoneDigits(data, length, cursor) * 3600
+    if zonePeek(data, length, cursor) == 58 {
+        zoneMove(cursor, 1)
+        total += zoneDigits(data, length, cursor) * 60
+        if zonePeek(data, length, cursor) == 58 {
+            zoneMove(cursor, 1)
+            total += zoneDigits(data, length, cursor)
+        }
+    }
+    total * sign
+}
+
+fn zoneName(data bytes.Bytes, length u64, cursor kernelMemory) bool {
+    if zoneAt(cursor) >= length return false
+    if zonePeek(data, length, cursor) == 60 {
+        while zoneAt(cursor) < length && zonePeek(data, length, cursor) != 62 {
+            zoneMove(cursor, 1)
+        }
+        if zoneAt(cursor) >= length return false
+        zoneMove(cursor, 1)
+        return true
+    }
+    const start = zoneAt(cursor)
+    while true {
+        const byte = zonePeek(data, length, cursor)
+        const letter = (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
+        if !letter break
+        zoneMove(cursor, 1)
+    }
+    zoneAt(cursor) - start >= 3
+}
+
+fn zoneDate(data bytes.Bytes, length u64, cursor kernelMemory, fields kernelMemory) bool {
+    const lead = zonePeek(data, length, cursor)
+    if lead == 256 return false
+    var kind u64 = 0
+    var first i64 = 0
+    var second i64 = 0
+    var third i64 = 0
+    if lead == 77 {
+        zoneMove(cursor, 1)
+        first = zoneDigits(data, length, cursor)
+        if zonePeek(data, length, cursor) != 46 return false
+        zoneMove(cursor, 1)
+        second = zoneDigits(data, length, cursor)
+        if zonePeek(data, length, cursor) != 46 return false
+        zoneMove(cursor, 1)
+        third = zoneDigits(data, length, cursor)
+        kind = 2
+    } else {
+        if lead == 74 {
+            zoneMove(cursor, 1)
+            kind = 1
+        }
+        first = zoneDigits(data, length, cursor)
+    }
+    var clock i64 = 7200
+    if zonePeek(data, length, cursor) == 47 {
+        zoneMove(cursor, 1)
+        clock = zoneClock(data, length, cursor)
+    }
+    kernelPoke64(fields, 0, kind)
+    zonePokeSigned(fields, 8, first)
+    zonePokeSigned(fields, 16, second)
+    zonePokeSigned(fields, 24, third)
+    zonePokeSigned(fields, 32, clock)
+    true
+}
+
+fn zonePokeSigned(memory kernelMemory, offset u64, value i64) void {
+    const bits = if value < 0 { value + 9223372036854775807 + 1 } else { value }
+    const unsigned = u64.From(bits) else { return }
+    const sign u64 = if value < 0 { 9223372036854775808 } else { 0 }
+    kernelPoke64(memory, offset, unsigned + sign)
+}
+
+fn zonePeekSigned(memory kernelMemory, offset u64) i64 {
+    const bits = kernelPeek64(memory, offset)
+    if bits >= 9223372036854775808 {
+        const low = i64.From(bits - 9223372036854775808) else { return 0 }
+        return low - 9223372036854775807 - 1
+    }
+    const value = i64.From(bits) else { return 0 }
+    value
+}
+
+fn zoneParseRule(value String) Option<zoneRule> {
+    const data = bytes.FromText(value)
+    const length = data.Len() else { return .None }
+    const cursor = kernelAllocate(8)
+    var rule = zoneEmptyRule()
+    if !zoneName(data, length, cursor) return .None
+    rule.standard = -zoneClock(data, length, cursor)
+    rule.daylight = rule.standard
+    if zoneAt(cursor) >= length return .Some(rule)
+    if !zoneName(data, length, cursor) return .Some(rule)
+    rule.hasDaylight = true
+    rule.daylight = rule.standard + 3600
+    const next = zonePeek(data, length, cursor)
+    if next != 256 && next != 44 {
+        rule.daylight = -zoneClock(data, length, cursor)
+    }
+    rule.startKind = 2
+    rule.startA = 3
+    rule.startB = 2
+    rule.startC = 0
+    rule.startTime = 7200
+    rule.endKind = 2
+    rule.endA = 11
+    rule.endB = 1
+    rule.endC = 0
+    rule.endTime = 7200
+    if zonePeek(data, length, cursor) != 44 return .Some(rule)
+    zoneMove(cursor, 1)
+    rule.dated = true
+    const fields = kernelAllocate(40)
+    if !zoneDate(data, length, cursor, fields) return .None
+    rule.startKind = kernelPeek64(fields, 0)
+    rule.startA = zonePeekSigned(fields, 8)
+    rule.startB = zonePeekSigned(fields, 16)
+    rule.startC = zonePeekSigned(fields, 24)
+    rule.startTime = zonePeekSigned(fields, 32)
+    if zonePeek(data, length, cursor) != 44 return .None
+    zoneMove(cursor, 1)
+    if !zoneDate(data, length, cursor, fields) return .None
+    rule.endKind = kernelPeek64(fields, 0)
+    rule.endA = zonePeekSigned(fields, 8)
+    rule.endB = zonePeekSigned(fields, 16)
+    rule.endC = zonePeekSigned(fields, 24)
+    rule.endTime = zonePeekSigned(fields, 32)
+    .Some(rule)
+}
+
+fn zoneMonthDays(month i64, leap bool) i64 {
+    if month == 2 return if leap { 29 } else { 28 }
+    if month == 4 || month == 6 || month == 9 || month == 11 return 30
+    31
+}
+
+fn zoneRuleDay(year i64, kind u64, first i64, second i64, third i64) i64 {
+    const leap = zoneLeap(year)
+    const january i64 = if year < 1970 { 0 } else { zoneDaysFromCivil(year, 1, 1) }
+    if kind == 1 {
+        const leapShift i64 = if leap && first >= 60 { 1 } else { 0 }
+        return january + first + leapShift - 1
+    }
+    if kind == 0 return january + first
+    var monthStart = january
+    var month i64 = 1
+    while month < first {
+        monthStart += zoneMonthDays(month, leap)
+        month += 1
+    }
+    const weekday = zoneFloorModulo(monthStart + 4, 7)
+    var day = monthStart + zoneFloorModulo(third - weekday, 7) + (second - 1) * 7
+    const nextMonth = monthStart + zoneMonthDays(first, leap)
+    while day >= nextMonth {
+        day -= 7
+    }
+    day
+}
+
+fn zoneRuleOffset(rule zoneRule, moment i64) i64 {
+    if !rule.hasDaylight return rule.standard
+    var year i64 = 0
+    var month i64 = 0
+    var day i64 = 0
+    zoneCivil(zoneFloorDivide(moment + rule.standard, 86400), &year, &month, &day)
+    const start = zoneRuleDay(year, rule.startKind, rule.startA, rule.startB, rule.startC) *
+        86400 + rule.startTime - rule.standard
+    const end = zoneRuleDay(year, rule.endKind, rule.endA, rule.endB, rule.endC) * 86400 +
+        rule.endTime - rule.daylight
+    if start < end {
+        if moment >= start && moment < end return rule.daylight
+        return rule.standard
+    }
+    if moment >= end && moment < start return rule.standard
+    rule.daylight
+}
+
+fn zoneEmptyRule() zoneRule {
+    zoneRule {
+        standard = 0
+        daylight = 0
+        hasDaylight = false
+        dated = false
+        startKind = 0
+        startA = 0
+        startB = 0
+        startC = 0
+        startTime = 0
+        endKind = 0
+        endA = 0
+        endB = 0
+        endC = 0
+        endTime = 0
+    }
+}
+
+fn zoneSource(&rule String) own bytes.Bytes {
+    rule = ""
+    var name = ""
+    var named = false
+    match env.Get("TZ") {
+        Ok(found): match found {
+            Some(value): {
+                name = value
+                named = true
+            }
+            None: {}
+        }
+        Err(error): {
+            discard error
+        }
+    }
+    if !named {
+        const loaded = kernelReadWhole("/etc/localtime", 4194304) else { return bytes.FromText("") }
+        return loaded
+    }
+    if name == "" return bytes.FromText("")
+    if text.StartsWith(name, ":") {
+        const rest = text.Slice(name, 1, text.ByteLen(name)) else { return bytes.FromText("") }
+        name = rest
+    }
+    var path = text.Copy(name)
+    if !text.StartsWith(name, "/") {
+        path = "/usr/share/zoneinfo/" + text.Copy(name)
+    }
+    const loaded = kernelReadWhole(path, 4194304) else {
+        rule = name
+        return bytes.FromText("")
+    }
+    loaded
+}
+
+fn zoneEntry(data bytes.Bytes, moment i64, &footer String) u64 {
+    footer = ""
+    const length = data.Len() else { return 0 }
+    if length < 44 return 0
+    if kernelByteAt(data, 0) != 84 || kernelByteAt(data, 1) != 90 || kernelByteAt(data, 2) != 105 ||
+        kernelByteAt(data, 3) != 102 {
+        return 0
+    }
+    var header u64 = 0
+    var width u64 = 4
+    if kernelByteAt(data, 4) >= 50 {
+        header = 44 + zoneBlockSize(data, 0, 4)
+        width = 8
+        if header + 44 > length return 0
+    }
+    const times = zoneCount(data, header + 32)
+    const types = zoneCount(data, header + 36)
+    const transitions = header + 44
+    const indices = transitions + times * width
+    const kinds = indices + times
+    var tail = ""
+    if width == 8 {
+        const after = header + 44 + zoneBlockSize(data, header, 8)
+        if after + 1 < length && kernelByteAt(data, after) == 10 {
+            const close = kernelBytesEnd10(data, after + 1, length)
+            tail = kernelBytesText(data, after + 1, close)
+        }
+    }
+    if types == 0 {
+        footer = tail
+        return 0
+    }
+    if times == 0 {
+        if tail != "" {
+            footer = tail
+            return 0
+        }
+        return kinds
+    }
+    if moment < zoneTime(data, transitions, 0, width) return kinds
+    if moment >= zoneTime(data, transitions, times - 1, width) && tail != "" {
+        footer = tail
+        return 0
+    }
+    var low u64 = 0
+    var high = times - 1
+    while low < high {
+        const middle = (low + high + 1) / 2
+        if zoneTime(data, transitions, middle, width) <= moment {
+            low = middle
+        } else {
+            high = middle - 1
+        }
+    }
+    const index = kernelByteAt(data, indices + low)
+    if index >= types return 0
+    kinds + index * 6
+}
+
+fn zoneOffsetIn(data bytes.Bytes, rule String, moment i64) i64 {
+    var footer = ""
+    const entry = zoneEntry(data, moment, &footer)
+    if entry != 0 return zoneBig32(data, entry)
+    if footer != "" return zoneRuleOnly(footer, moment)
+    zoneRuleOnly(rule, moment)
+}
+
+fn kernelBytesEnd10(data bytes.Bytes, start u64, length u64) u64 {
+    var at = start
+    while at < length && kernelByteAt(data, at) != 10 {
+        at += 1
+    }
+    at
+}
+
+fn zoneTime(data bytes.Bytes, base u64, index u64, width u64) i64 {
+    if width == 8 return zoneBig64(data, base + index * 8)
+    zoneBig32(data, base + index * 4)
+}
+
+fn zoneRuleOnly(value String, moment i64) i64 {
+    if value == "" return 0
+    match zoneParseRule(value) {
+        None: {
+            return 0
+        }
+        Some(rule): {
+            if rule.hasDaylight && !rule.dated {
+                const rules = kernelReadWhole("/usr/share/zoneinfo/posixrules", 4194304) else {
+                    return zoneRuleOffset(rule, moment)
+                }
+                var footer = ""
+                const entry = zoneEntry(rules, moment, &footer)
+                if entry != 0 {
+                    if kernelByteAt(rules, entry + 4) != 0 return rule.daylight
+                    return rule.standard
+                }
+            }
+            return zoneRuleOffset(rule, moment)
+        }
+    }
+}
+
+fn localTimeNative(
+    seconds i64,
+    &year i64,
+    &month i64,
+    &day i64,
+    &hour i64,
+    &minute i64,
+    &second i64,
+    &weekday i64,
+    &offset i64
+) i32 {
+    var rule = ""
+    const data = zoneSource(&rule)
+    const shift = zoneOffsetIn(data, rule, seconds)
+    const local = seconds + shift
+    const days = zoneFloorDivide(local, 86400)
+    const within = local - days * 86400
+    var civilYear i64 = 0
+    var civilMonth i64 = 0
+    var civilDay i64 = 0
+    zoneCivil(days, &civilYear, &civilMonth, &civilDay)
+    year = civilYear
+    month = civilMonth
+    day = civilDay
+    hour = within / 3600
+    minute = (within % 3600) / 60
+    second = within % 60
+    weekday = zoneFloorModulo(days + 4, 7)
+    offset = shift
+    0
+}
+
+fn localStampNative(
+    year i64,
+    month i64,
+    day i64,
+    hour i64,
+    minute i64,
+    second i64,
+    &seconds i64
+) i32 {
+    var rule = ""
+    const data = zoneSource(&rule)
+    seconds = zoneStampIn(data, rule, year, month, day, hour, minute, second)
+    0
+}
+
+fn zoneStampIn(
+    data bytes.Bytes,
+    rule String,
+    year i64,
+    month i64,
+    day i64,
+    hour i64,
+    minute i64,
+    second i64
+) i64 {
+    const months = month - 1
+    const fullYear = year + zoneFloorDivide(months, 12)
+    const civilMonth = zoneFloorModulo(months, 12) + 1
+    const days = zoneDaysFromCivil(fullYear, civilMonth, 1) + day - 1
+    const local = days * 86400 + hour * 3600 + minute * 60 + second
+    const guess = zoneOffsetIn(data, rule, local)
+    const first = zoneOffsetIn(data, rule, local - guess)
+    local - first
+}
