@@ -1,0 +1,552 @@
+package linux
+
+import std.bytes
+import std.format
+import std.text
+
+fn kernelNumbers(value String, out kernelMemory, limit u64) i64 {
+    const data = bytes.FromText(value)
+    const length = data.Len() else { return -1 }
+    var count u64 = 0
+    var index u64 = 0
+    while index < length {
+        while index < length && kernelByteAt(data, index) == 32 {
+            index += 1
+        }
+        if index >= length break
+        var negative = false
+        if kernelByteAt(data, index) == 45 {
+            negative = true
+            index += 1
+        }
+        var number i64 = 0
+        var digits u64 = 0
+        while index < length && kernelByteAt(data, index) >= 48 && kernelByteAt(data, index) <= 57 {
+            const digit = i64.From(kernelByteAt(data, index) - 48) else { return -1 }
+            number = number * 10 + digit
+            digits += 1
+            index += 1
+        }
+        if digits == 0 || count >= limit return -1
+        if index < length && kernelByteAt(data, index) != 32 return -1
+        if negative {
+            number = -number
+        }
+        const bits = if number < 0 { u64.From(number + 9223372036854775807 + 1) } else { u64.From(number) }
+        const stored = bits else { return -1 }
+        if number < 0 {
+            kernelPoke64(out, count * 8, stored | 9223372036854775808)
+        } else {
+            kernelPoke64(out, count * 8, stored)
+        }
+        count += 1
+    }
+    const total = i64.From(count) else { return -1 }
+    total
+}
+
+fn kernelNumberAt(memory kernelMemory, index u64) i64 {
+    const bits = kernelPeek64(memory, index * 8)
+    if bits >= 9223372036854775808 {
+        const low = i64.From(bits - 9223372036854775808) else { return 0 }
+        return low - 9223372036854775807 - 1
+    }
+    const value = i64.From(bits) else { return 0 }
+    value
+}
+
+fn kernelNarrowAt(memory kernelMemory, index u64) i32 {
+    kernelNarrow(kernelNumberAt(memory, index))
+}
+
+fn processStartNative(
+    path String,
+    arguments String,
+    environment String,
+    directory String,
+    streams String,
+    identity String,
+    passed String,
+    passedNames String,
+    scheduling String,
+    newSession u32,
+    &process i32
+) i32 {
+    process = 0
+    if path == "" return 22
+    const program = kernelPath(path) else { return 22 }
+    const folder = kernelPath(directory) else { return 22 }
+    const numbers = kernelAllocate(66 * 8)
+    if kernelNumbers(streams, numbers, 4) != 4 return 22
+    const input = kernelNarrowAt(numbers, 0)
+    const output = kernelNarrowAt(numbers, 1)
+    const errors = kernelNarrowAt(numbers, 2)
+    const cgroup = kernelNarrowAt(numbers, 3)
+    const known = kernelNumbers(identity, numbers, 66)
+    if known < 0 || known == 1 return 22
+    const groups = kernelAllocate(64 * 4)
+    var user u64 = 0
+    var group u64 = 0
+    var groupCount u64 = 0
+    if known >= 2 {
+        const owner = u64.From(kernelNumberAt(numbers, 0)) else { return 22 }
+        const team = u64.From(kernelNumberAt(numbers, 1)) else { return 22 }
+        user = owner
+        group = team
+        const total = u64.From(known) else { return 22 }
+        var index u64 = 2
+        while index < total {
+            kernelPoke32(groups, (index - 2) * 4, kernelBits32(kernelNarrowAt(numbers, index)))
+            index += 1
+        }
+        groupCount = total - 2
+    }
+    const handed = kernelNumbers(passed, numbers, 64)
+    if handed < 0 return 22
+    const passedCount = u64.From(handed) else { return 22 }
+    const descriptors = kernelAllocate(64 * 4)
+    var index u64 = 0
+    while index < passedCount {
+        kernelPoke32(descriptors, index * 4, kernelBits32(kernelNarrowAt(numbers, index)))
+        index += 1
+    }
+    if kernelNumbers(scheduling, numbers, 5) != 5 return 22
+    var settings = text.Copy(environment)
+    var listenAt u64 = 0
+    if passedCount > 0 {
+        const length = text.ByteLen(settings)
+        if length > 0 {
+            const last = text.ByteAt(settings, length - 1) else { return 22 }
+            if last != 0 {
+                settings = settings + "\0"
+            }
+        }
+        listenAt = text.ByteLen(settings) + 11
+        settings = settings + "LISTEN_PID=000000000000000000000000\0LISTEN_FDS=" + format.U64(passedCount) +
+            "\0LISTEN_FDNAMES=" + passedNames + "\0"
+    }
+    const prepared = spawnSimple(path, arguments, settings) else error { return error }
+    var plan = prepared
+    plan.path = program
+    plan.directory = folder
+    plan.hasDirectory = directory != ""
+    plan.input = input
+    plan.output = output
+    plan.errors = errors
+    plan.cgroup = cgroup
+    plan.newSession = newSession != 0
+    plan.hasIdentity = known >= 2
+    plan.user = user
+    plan.group = group
+    plan.groups = groups
+    plan.groupCount = groupCount
+    plan.passed = descriptors
+    plan.passedCount = passedCount
+    plan.listenAt = listenAt
+    plan.hasNice = kernelNumberAt(numbers, 0) != 0
+    plan.nice = kernelNumberAt(numbers, 1)
+    plan.policy = kernelNumberAt(numbers, 2)
+    plan.priority = kernelNumberAt(numbers, 3)
+    plan.ioPriority = kernelNumberAt(numbers, 4)
+    var started i32 = 0
+    const failure = spawnStart(plan, &started)
+    process = started
+    failure
+}
+
+fn processWaitNative(process i32, block u32, &ended i32, &code i32, &signalNumber i32) i32 {
+    var found i32 = 0
+    var status i32 = 0
+    var number i32 = 0
+    const failure = spawnWait(process, block != 0, &found, &status, &number)
+    ended = found
+    code = status
+    signalNumber = number
+    failure
+}
+
+fn processSignalNative(process i32, number i32) i32 {
+    var result isize = 0
+    // SAFETY: kill takes only a process id and a signal.
+    unsafe {
+        result = syscall("kill", process, number)
+    }
+    kernelErrno(result)
+}
+
+fn processGroupNative(process i32, &group i32) i32 {
+    var result isize = 0
+    // SAFETY: getpgid takes only a process id.
+    unsafe {
+        result = syscall("getpgid", process)
+    }
+    if result < 0 return kernelErrno(result)
+    group = kernelInt(result)
+    0
+}
+
+fn processEndNative(process i32) i32 {
+    var opened isize = 0
+    // SAFETY: pidfd_open takes only a process id and flags.
+    unsafe {
+        opened = syscall("pidfd_open", process, 0)
+    }
+    if opened < 0 return processSignalNative(process, 9)
+    const descriptor = kernelInt(opened)
+    var result isize = 0
+    // SAFETY: these take a pidfd, a signal and no further memory.
+    unsafe {
+        result = syscall("pidfd_send_signal", descriptor, 9, 0, 0)
+        if result == 0 {
+            discard syscall("process_mrelease", descriptor, 0)
+        }
+    }
+    kernelClose(descriptor)
+    kernelErrno(result)
+}
+
+fn pollerEvent(events u64, token u64) kernelMemory {
+    const event = kernelAllocate(16)
+    kernelPoke32(event, 0, kernelLow32(events))
+    if kernelArm() {
+        kernelPoke64(event, 8, token)
+        return event
+    }
+    kernelPoke32(event, 4, kernelLow32(token))
+    kernelPoke32(event, 8, kernelLow32(token >> 32))
+    event
+}
+
+fn pollerControl(poller i32, operation u64, descriptor i32, event kernelMemory) i32 {
+    var result isize = 0
+    // SAFETY: event holds a whole struct epoll_event.
+    unsafe {
+        result = syscall("epoll_ctl", poller, operation, descriptor, event.address)
+    }
+    kernelErrno(result)
+}
+
+fn pollerOpenNative(&poller i32) i32 {
+    var result isize = 0
+    // SAFETY: epoll_create1 takes only flags.
+    unsafe {
+        result = syscall("epoll_create1", 524288)
+    }
+    if result < 0 return kernelErrno(result)
+    poller = kernelInt(result)
+    0
+}
+
+fn pollerWatchNative(poller i32, descriptor i32, token u64) i32 {
+    pollerControl(poller, 1, descriptor, pollerEvent(1, token))
+}
+
+fn pollerWatchUrgentNative(poller i32, descriptor i32, token u64) i32 {
+    pollerControl(poller, 1, descriptor, pollerEvent(2, token))
+}
+
+fn pollerWritableNative(poller i32, descriptor i32, token u64, on i32) i32 {
+    const events u64 = if on != 0 { 5 } else { 1 }
+    pollerControl(poller, 3, descriptor, pollerEvent(events, token))
+}
+
+fn pollerForgetNative(poller i32, descriptor i32) i32 {
+    pollerControl(poller, 2, descriptor, kernelAllocate(16))
+}
+
+fn pollerWaitNative(poller i32, milliseconds i64, &token u64, &ready i32) i32 {
+    token = 0
+    ready = 0
+    var wait i64 = -1
+    if milliseconds >= 0 {
+        wait = milliseconds
+        if wait > 2147483647 {
+            wait = 2147483647
+        }
+    }
+    const event = kernelAllocate(16)
+    var count isize = 0
+    // SAFETY: event holds room for one struct epoll_event.
+    unsafe {
+        count = syscall("epoll_pwait", poller, event.address, 1, wait, 0, 8)
+    }
+    if count < 0 {
+        const failure = kernelErrno(count)
+        if failure == 4 return 0
+        return failure
+    }
+    if count != 1 return 0
+    const events = u64.From(kernelPeek32(event, 0))
+    if kernelArm() {
+        token = kernelPeek64(event, 8)
+    } else {
+        token = u64.From(kernelPeek32(event, 4)) | (u64.From(kernelPeek32(event, 8)) << 32)
+    }
+    if (events & 3) != 0 {
+        ready = 1
+        return 0
+    }
+    if (events & 24) == 0 && (events & 4) != 0 {
+        ready = 3
+        return 0
+    }
+    ready = 2
+    0
+}
+
+fn signalsWatchNative(numbers String, &descriptor i32) i32 {
+    const list = kernelAllocate(64 * 8)
+    const count = kernelNumbers(numbers, list, 64)
+    if count <= 0 return 22
+    const total = u64.From(count) else { return 22 }
+    var mask u64 = 0
+    var index u64 = 0
+    while index < total {
+        const number = kernelNumberAt(list, index)
+        if number < 1 || number > 64 return 22
+        const shift = u64.From(number - 1) else { return 22 }
+        mask = mask | (kernelOne() << shift)
+        index += 1
+    }
+    const set = kernelAllocate(8)
+    kernelPoke64(set, 0, mask)
+    var result isize = 0
+    // SAFETY: set is an eight-byte signal set, the size the kernel is told.
+    unsafe {
+        result = syscall("rt_sigprocmask", 0, set.address, 0, 8)
+        if result == 0 {
+            result = syscall("signalfd4", -1, set.address, 8, 526336)
+        }
+    }
+    if result < 0 return kernelErrno(result)
+    descriptor = kernelInt(result)
+    0
+}
+
+fn kernelOne() u64 {
+    const one u64 = 1
+    one
+}
+
+fn signalsNextNative(descriptor i32, &number i32, &sender i32) i32 {
+    number = 0
+    sender = 0
+    const information = kernelAllocate(128)
+    var got isize = -4
+    while kernelErrno(got) == 4 {
+        // SAFETY: information holds one struct signalfd_siginfo.
+        unsafe {
+            got = syscall("read", descriptor, information.address, 128)
+        }
+    }
+    if got < 0 {
+        const failure = kernelErrno(got)
+        if failure == 11 return 0
+        return failure
+    }
+    if got == 128 {
+        number = kernelSigned32(kernelPeek32(information, 0))
+        sender = kernelSigned32(kernelPeek32(information, 12))
+    }
+    0
+}
+
+fn descriptorPipeNative(&reader i32, &writer i32) i32 {
+    var first i32 = -1
+    var second i32 = -1
+    const failure = spawnPipe(&first, &second)
+    reader = first
+    writer = second
+    failure
+}
+
+fn descriptorSocketPairNative(&first i32, &second i32) i32 {
+    const ends = kernelAllocate(8)
+    var result isize = 0
+    // SAFETY: ends holds two descriptors.
+    unsafe {
+        result = syscall("socketpair", 1, 524289, 0, ends.address)
+    }
+    if result != 0 return kernelErrno(result)
+    first = kernelSigned32(kernelPeek32(ends, 0))
+    second = kernelSigned32(kernelPeek32(ends, 4))
+    0
+}
+
+fn descriptorOpenNative(path String, access i32, &descriptor i32) i32 {
+    const name = kernelPath(path) else { return 36 }
+    var flags u64 = 524288
+    if access == 1 {
+        flags = flags | 1 | 1024 | 64
+    }
+    if access == 2 {
+        flags = flags | 2
+    }
+    if access == 3 {
+        const directory = u64.From(DirectoryFlag()) else { return 22 }
+        flags = flags | directory
+    }
+    if access == 4 {
+        flags = flags | 1
+    }
+    if access == 5 {
+        flags = flags | 1 | 64 | 512
+    }
+    if access < 0 || access > 5 return 22
+    var result isize = 0
+    // SAFETY: name is NUL-terminated.
+    unsafe {
+        result = syscall("openat", -100, name.address, flags, 420)
+    }
+    if result < 0 return kernelErrno(result)
+    descriptor = kernelInt(result)
+    0
+}
+
+fn descriptorFlags(descriptor i32, on bool) i32 {
+    var result isize = 0
+    // SAFETY: fcntl with F_GETFL and F_SETFL takes only integers.
+    unsafe {
+        result = syscall("fcntl", descriptor, 3, 0)
+    }
+    if result < 0 return kernelErrno(result)
+    const current = u64.From(result) else { return 5 }
+    var wanted = current | 2048
+    if !on {
+        wanted = current & 18446744073709549567
+    }
+    // SAFETY: fcntl with F_SETFL takes only integers.
+    unsafe {
+        result = syscall("fcntl", descriptor, 4, wanted)
+    }
+    kernelErrno(result)
+}
+
+fn descriptorUnblockNative(descriptor i32) i32 {
+    descriptorFlags(descriptor, true)
+}
+
+fn descriptorBlockNative(descriptor i32) i32 {
+    descriptorFlags(descriptor, false)
+}
+
+fn descriptorReadNative(descriptor i32, data *u8, limit u64, &count u64) i32 {
+    count = 0
+    var got isize = -4
+    while kernelErrno(got) == 4 {
+        // SAFETY: the caller hands limit writable bytes.
+        unsafe {
+            got = syscall("read", descriptor, data, limit)
+        }
+    }
+    if got < 0 return kernelErrno(got)
+    const read = u64.From(got) else { return 5 }
+    count = read
+    0
+}
+
+fn descriptorWriteNative(descriptor i32, data *const u8, length u64, &count u64) i32 {
+    count = 0
+    var put isize = -4
+    while kernelErrno(put) == 4 {
+        // SAFETY: the caller hands length readable bytes.
+        unsafe {
+            put = syscall("write", descriptor, data, length)
+        }
+    }
+    if put < 0 return kernelErrno(put)
+    const wrote = u64.From(put) else { return 5 }
+    count = wrote
+    0
+}
+
+fn descriptorWriteWithNative(descriptor i32, data *const u8, length u64, passed i32, &count u64) i32 {
+    count = 0
+    const part = kernelAllocate(16)
+    const control = kernelAllocate(24)
+    const message = kernelAllocate(56)
+    // SAFETY: data is the caller's buffer of length bytes and lives for the call.
+    unsafe {
+        *pointerCast<**const u8>(kernelAt(part, 0)) = data
+    }
+    kernelPoke64(part, 8, length)
+    kernelPoke64(control, 0, 20)
+    kernelPoke32(control, 8, 1)
+    kernelPoke32(control, 12, 1)
+    kernelPoke32(control, 16, kernelBits32(passed))
+    kernelPointerAt(message, 16, part)
+    kernelPoke64(message, 24, 1)
+    kernelPointerAt(message, 32, control)
+    kernelPoke64(message, 40, 24)
+    var put isize = -4
+    while kernelErrno(put) == 4 {
+        // SAFETY: message describes buffers that live for the call.
+        unsafe {
+            put = syscall("sendmsg", descriptor, message.address, 16384)
+        }
+    }
+    if put < 0 return kernelErrno(put)
+    const sent = u64.From(put) else { return 5 }
+    count = sent
+    0
+}
+
+fn descriptorReadWithNative(descriptor i32, data *u8, limit u64, &passed i32, &count u64) i32 {
+    count = 0
+    passed = -1
+    const part = kernelAllocate(16)
+    const control = kernelAllocate(80)
+    const message = kernelAllocate(56)
+    // SAFETY: data is the caller's buffer of limit bytes and lives for the call.
+    unsafe {
+        *pointerCast<**u8>(kernelAt(part, 0)) = data
+    }
+    kernelPoke64(part, 8, limit)
+    kernelPointerAt(message, 16, part)
+    kernelPoke64(message, 24, 1)
+    kernelPointerAt(message, 32, control)
+    kernelPoke64(message, 40, 80)
+    var got isize = -4
+    while kernelErrno(got) == 4 {
+        // SAFETY: message describes buffers that live for the call.
+        unsafe {
+            got = syscall("recvmsg", descriptor, message.address, 1073741824)
+        }
+    }
+    if got < 0 return kernelErrno(got)
+    var first i32 = -1
+    const controlLength = kernelPeek64(message, 40)
+    var header u64 = 0
+    while header + 16 <= controlLength && header + 16 <= 80 {
+        const length = kernelPeek64(control, header)
+        if length < 16 || header + length > 80 break
+        if kernelPeek32(control, header + 8) == 1 && kernelPeek32(control, header + 12) == 1 {
+            var at u64 = 16
+            while at + 4 <= length {
+                const one = kernelSigned32(kernelPeek32(control, header + at))
+                if first < 0 {
+                    first = one
+                } else {
+                    kernelClose(one)
+                }
+                at += 4
+            }
+        }
+        header += (length + 7) / 8 * 8
+    }
+    const read = u64.From(got) else { return 5 }
+    passed = first
+    count = read
+    0
+}
+
+fn descriptorCloseNative(descriptor i32) void {
+    if descriptor >= 0 {
+        kernelClose(descriptor)
+    }
+}
+
+fn kernelLow32(value u64) u32 {
+    const low = u32.From(value & 4294967295) else { return 0 }
+    low
+}
