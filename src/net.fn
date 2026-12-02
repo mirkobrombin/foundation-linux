@@ -58,7 +58,7 @@ extern c fn netReceiveDescriptorsNative(
     data *u8,
     limit u64,
     &count u64,
-    passed *u8,
+    passed *i32,
     &passedCount u64
 ) i32 as linux_net_receive_descriptors
 
@@ -309,12 +309,13 @@ fn ReadWithDescriptors(descriptor i32, limit u64) Result<own Carried, Error> {
     unsafe {
         const buffer = bufferNative(limit)
         const held = bufferNative(112)
+        const passed = pointerCast<*i32>(held)
         const code = netReceiveDescriptorsNative(
             descriptor,
             buffer,
             limit,
             &count,
-            held,
+            passed,
             &passedCount
         )
         if code != 0 {
@@ -322,17 +323,12 @@ fn ReadWithDescriptors(descriptor i32, limit u64) Result<own Carried, Error> {
             releaseNative(held)
             return .Err(errorFor(code))
         }
-        const numbers = bytes.CopyFromRaw(held, passedCount * 4)
-        releaseNative(held)
-        const listed = numbers else {
-            releaseNative(buffer)
-            return .Err(.Other(5))
-        }
-        var index u64 = 0
-        while index < passedCount {
-            descriptors.Enqueue(descriptorAt(listed, index * 4))
+        var index usize = 0
+        while index < usize.From(passedCount) {
+            descriptors.Enqueue(*(passed + index))
             index += 1
         }
+        releaseNative(held)
         const copied = bytes.CopyFromRaw(buffer, count)
         releaseNative(buffer)
         const value = copied else {
@@ -341,20 +337,4 @@ fn ReadWithDescriptors(descriptor i32, limit u64) Result<own Carried, Error> {
         return .Ok(own Carried { Data = value Descriptors = descriptors })
     }
     .Err(.Invalid)
-}
-
-fn descriptorAt(data bytes.Bytes, at u64) i32 {
-    var value u64 = 0
-    var index u64 = 0
-    while index < 4 {
-        const part = data.At(at + index) else {
-            return -1
-        }
-        value = value | (part << (index * 8))
-        index += 1
-    }
-    const small = i32.From(value) else {
-        return -1
-    }
-    small
 }

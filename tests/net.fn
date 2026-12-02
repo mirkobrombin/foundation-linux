@@ -301,9 +301,24 @@ test "a socket pair carries bytes and a descriptor both ways" {
     const carried = ReadWithDescriptors(ends.Second, 16) else {
         panic("nothing arrived")
     }
-    expect(texts.Lossy(carried.Data) == "ab" && carried.Descriptors.Len() == 1)
+    var received = carried
+    expect(texts.Lossy(received.Data) == "ab")
+    expect(received.Descriptors.Len() == 1)
+    CloseDescriptor(pipe.Writer)
+    match received.Descriptors.Dequeue() {
+        Some(writer): {
+            WriteAll(writer, bytes.FromText("passed")) else {
+                panic("cannot write through the received descriptor")
+            }
+            CloseDescriptor(writer)
+        }
+        None: { panic("no descriptor arrived") }
+    }
+    const proof = ReadSome(pipe.Reader, 16) else {
+        panic("cannot read the pipe")
+    }
+    expect(texts.Lossy(proof) == "passed")
     CloseDescriptor(ends.First)
     CloseDescriptor(ends.Second)
     CloseDescriptor(pipe.Reader)
-    CloseDescriptor(pipe.Writer)
 }
