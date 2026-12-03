@@ -1,0 +1,204 @@
+package linux
+
+import std.format
+
+// Opens a virtual terminal, `/dev/tty0` being the one on screen, without
+// making it the controlling terminal.
+fn OpenTerminal(number i32) Result<i32, Error> {
+    var descriptor i32 = -1
+    const failure = kernelOpenPath("/dev/tty" + format.I32(number), 2 | 256, 0, &descriptor)
+    if failure != 0 return .Err(errorFor(failure))
+    .Ok(descriptor)
+}
+
+// Returns the number of the terminal on screen.
+fn ActiveTerminal(descriptor i32) Result<i32, Error> {
+    const state = kernelAllocate(6)
+    const failure = kernelControl(descriptor, kernelRequest(22019), state)
+    if failure != 0 return .Err(errorFor(failure))
+    .Ok(i32.From(kernelPeek16(state, 0)))
+}
+
+// Has the kernel announce switches away from and onto a terminal with
+// the given signals and wait for `ReleaseTerminal` before it goes on.
+fn ControlTerminalSwitches(descriptor i32, release i32, acquire i32) Result<void, Error> {
+    const mode = kernelAllocate(8)
+    kernelPoke8(mode, 0, 1)
+    const releaseSignal = u64.From(release) else { return .Err(.Invalid) }
+    const acquireSignal = u64.From(acquire) else { return .Err(.Invalid) }
+    kernelPoke16(mode, 2, kernelLow16(releaseSignal))
+    kernelPoke16(mode, 4, kernelLow16(acquireSignal))
+    check(kernelControl(descriptor, kernelRequest(22018), mode))
+}
+
+// The ways a terminal keyboard can report keys.
+enum KeyboardMode {
+    // Sends nothing, for a display that reads the input devices itself.
+    Silent
+    // Sends text.
+    Text
+}
+
+// Chooses how the keyboard of a terminal reports keys.
+fn SetKeyboardMode(descriptor i32, mode KeyboardMode) Result<void, Error> {
+    const value u64 = match mode {
+        Silent: 4
+        Text: 3
+    }
+    terminalValue(descriptor, 19269, value)
+}
+
+// Stops a terminal drawing text, or lets it draw again.
+fn SetTerminalGraphics(descriptor i32, graphics bool) Result<void, Error> {
+    const value u64 = if graphics { 1 } else { 0 }
+    terminalValue(descriptor, 19258, value)
+}
+
+// Asks for the screen to switch to a terminal.
+fn ActivateTerminal(descriptor i32, number i32) Result<void, Error> {
+    const value = u64.From(number) else { return .Err(.Invalid) }
+    terminalValue(descriptor, 22022, value)
+}
+
+// Lets a switch announced by `ControlTerminalSwitches` go on: away from
+// the terminal when `release` is set, onto it otherwise.
+fn ReleaseTerminal(descriptor i32, release bool) Result<void, Error> {
+    const value u64 = if release { 1 } else { 2 }
+    terminalValue(descriptor, 22021, value)
+}
+
+fn terminalValue(descriptor i32, request u64, value u64) Result<void, Error> {
+    var result isize = 0
+    // SAFETY: the request takes an integer argument.
+    unsafe {
+        result = syscall("ioctl", descriptor, kernelRequest(request), value)
+    }
+    check(kernelErrno(result))
+}
+
+// Makes a graphics card descriptor the master of its card, or stops it
+// being so.
+fn SetGraphicsMaster(descriptor i32, master bool) Result<void, Error> {
+    const request u64 = if master { 25630 } else { 25631 }
+    terminalValue(descriptor, request, 0)
+}
+
+// The kinds of input device a descriptor can be cut off from.
+enum InputKind {
+    // An event device under /dev/input.
+    Event
+    // A raw HID device.
+    RawHID
+}
+
+// Cuts a descriptor off its input device for good, so that whoever holds
+// it reads nothing more.
+fn RevokeInput(descriptor i32, kind InputKind) Result<void, Error> {
+    const request u64 = match kind {
+        Event: 1074021777
+        RawHID: 1074022413
+    }
+    terminalValue(descriptor, request, 0)
+}
+
+// Returns the name an input device reports, with bytes outside ASCII
+// turned into question marks.
+fn InputName(descriptor i32) Result<String, Error> {
+    const label = kernelAllocate(256)
+    const failure = kernelControl(descriptor, kernelRequest(2164212998), label)
+    if failure != 0 return .Err(errorFor(failure))
+    var length u64 = 0
+    while length < 255 && kernelPeek8(label, length) != 0 {
+        length += 1
+    }
+    var index u64 = 0
+    while index < length {
+        if kernelPeek8(label, index) >= 128 {
+            kernelPoke8(label, index, 63)
+        }
+        index += 1
+    }
+    .Ok(kernelAscii(label, 0, length))
+}
+
+// What reading the next key press of an input device found.
+enum KeyPress {
+    // A key went down.
+    Pressed(code u32)
+    // Nothing waits to be read.
+    Idle
+    // The device went away.
+    Gone
+}
+
+// Reads the events of an input device opened without waiting until a
+// key goes down or none is left.
+fn NextKeyPress(descriptor i32) KeyPress {
+    const event = kernelAllocate(24)
+    while true {
+        var result isize = 0
+        // SAFETY: event holds one struct input_event.
+        unsafe {
+            result = syscall("read", descriptor, event.address, 24)
+        }
+        if result < 0 {
+            const code = kernelErrno(result)
+            if code == 4 continue
+            if code == 11 return .Idle
+            return .Gone
+        }
+        if result != 24 return .Gone
+        if kernelPeek16(event, 16) == 1 && kernelPeek32(event, 20) == 1 {
+            return .Pressed(u32.From(kernelPeek16(event, 18)))
+        }
+    }
+    .Gone
+}
+
+// Gives a thread the round-robin realtime policy at a priority; the
+// threads it starts do not inherit it.
+fn SetRealtime(thread i32, priority i32) Result<void, Error> {
+    schedule(thread, 2, priority)
+}
+
+// Gives a thread the ordinary policy and a nice level; the threads it
+// starts do not inherit the policy.
+fn SetNice(thread i32, nice i32) Result<void, Error> {
+    schedule(thread, 0, 0) else error { return .Err(error) }
+    var result isize = 0
+    // SAFETY: setpriority takes only integers.
+    unsafe {
+        result = syscall("setpriority", 0, thread, nice)
+    }
+    check(kernelErrno(result))
+}
+
+fn schedule(thread i32, policy u64, priority i32) Result<void, Error> {
+    const parameter = kernelAllocate(4)
+    kernelPoke32(parameter, 0, kernelBits32(priority))
+    var result isize = 0
+    // SAFETY: parameter holds one struct sched_param.
+    unsafe {
+        result = syscall("sched_setscheduler", thread, policy | 1073741824, parameter.address)
+    }
+    check(kernelErrno(result))
+}
+
+// The numbers of a character device.
+struct DeviceNumbers {
+    Major u32
+    Minor u32
+}
+
+// Returns the numbers of the character device at a path, following
+// links; refuses anything that is not a character device.
+fn CharacterDevice(path String) Result<DeviceNumbers, Error> {
+    const facts = kernelAllocate(256)
+    const failure = kernelStatx(-100, path, 0, facts)
+    if failure != 0 return .Err(errorFor(failure))
+    if (u64.From(kernelPeek16(facts, 28)) & 61440) != 8192 return .Err(.Invalid)
+    .Ok(DeviceNumbers {
+        Major = kernelPeek32(facts, 128)
+        Minor = kernelPeek32(facts, 132)
+    })
+}
