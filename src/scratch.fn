@@ -1,0 +1,91 @@
+package linux
+
+// Zeroed memory for tables and buffers that are read and written at any
+// offset; every access is checked against its size.
+struct Scratch {
+    memory kernelMemory
+
+    // Returns how many bytes it holds.
+    fn Len(self) u64 {
+        self.memory.size
+    }
+
+    fn Byte(self, offset u64) u8 {
+        kernelPeek8(self.memory, offset)
+    }
+
+    fn SetByte(self, offset u64, value u8) void {
+        kernelPoke8(self.memory, offset, value)
+    }
+
+    // Reads a 32-bit word in the byte order of the machine.
+    fn Word32(self, offset u64) u32 {
+        kernelPeek32(self.memory, offset)
+    }
+
+    fn SetWord32(self, offset u64, value u32) void {
+        kernelPoke32(self.memory, offset, value)
+    }
+
+    // Sets every byte to a value.
+    fn Fill(self, value u8) void {
+        var at u64 = 0
+        while at < self.memory.size {
+            kernelPoke8(self.memory, at, value)
+            at += 1
+        }
+    }
+
+    // Reads once from a descriptor into `size` bytes from `offset`,
+    // retrying when a signal interrupts; returns how many bytes came, zero
+    // at the end.
+    fn ReadFrom(self, descriptor i32, offset u64, size u64) Result<u64, Error> {
+        if size == 0 return .Ok(0)
+        discard kernelAt(self.memory, offset + size - 1)
+        const at = kernelAt(self.memory, offset)
+        while true {
+            var result isize = 0
+            // SAFETY: both ends of the range were checked.
+            unsafe {
+                result = syscall("read", descriptor, at, size)
+            }
+            if result >= 0 {
+                const got = u64.From(result) else { return .Err(.Invalid) }
+                return .Ok(got)
+            }
+            const code = kernelErrno(result)
+            if code != 4 return .Err(errorFor(code))
+        }
+        .Ok(0)
+    }
+
+    // Writes the first `size` bytes to a descriptor whole.
+    fn WriteTo(self, descriptor i32, size u64) Result<void, Error> {
+        if size == 0 return .Ok
+        discard kernelAt(self.memory, size - 1)
+        var done u64 = 0
+        while done < size {
+            const at = kernelAt(self.memory, done)
+            var result isize = 0
+            // SAFETY: the range from done to size lies inside the memory.
+            unsafe {
+                result = syscall("write", descriptor, at, size - done)
+            }
+            if result < 0 {
+                const code = kernelErrno(result)
+                if code == 4 continue
+                return .Err(errorFor(code))
+            }
+            const put = u64.From(result) else { return .Err(.Invalid) }
+            if put == 0 return .Err(.Invalid)
+            done += put
+        }
+        .Ok
+    }
+}
+
+// Allocates zeroed memory of a size; zero is refused.
+fn NewScratch(size u64) Result<own Scratch, Error> {
+    if size == 0 || size > MaxRange() return .Err(.Invalid)
+    .Ok(own Scratch { memory = kernelAllocate(size) })
+}

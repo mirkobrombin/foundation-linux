@@ -1,0 +1,30 @@
+package linux
+
+import std.fs
+
+test "scratch memory keeps bytes and words and moves them through files" {
+    match NewScratch(0) {
+        Ok(empty): panic("an empty scratch was made")
+        Err(error): expect(Describe(error) == "invalid argument")
+    }
+    const memory = NewScratch(16) else { panic("cannot allocate") }
+    expect(memory.Len() == 16 && memory.Byte(15) == 0)
+    memory.Fill(255)
+    expect(memory.Word32(12) == 4294967295)
+    memory.SetWord32(0, 1684234849)
+    memory.SetByte(4, 10)
+    const dir = fs.CreateTempDirectory(scratch(), "linux-scratch-") else {
+        panic("cannot create a directory")
+    }
+    const path = dir + "/out"
+    const out = OpenToReplace(path) else { panic("cannot open the file") }
+    memory.WriteTo(out, 5) else { panic("cannot write") }
+    CloseDescriptor(out)
+    const text = fs.ReadTextSync(path, 64) else { panic("cannot read back") }
+    expect(text == "abcd\n")
+    const back = NewScratch(8) else { panic("cannot allocate") }
+    const source = OpenInput(path, false) else { panic("cannot open") }
+    const got = back.ReadFrom(source, 2, 6) else { panic("cannot read") }
+    CloseDescriptor(source)
+    expect(got == 5 && back.Byte(2) == 97 && back.Byte(6) == 10 && back.Byte(1) == 0)
+}
