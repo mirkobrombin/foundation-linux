@@ -877,8 +877,10 @@ test "what the kernel and the files say matches the core utilities" {
     expect(names == "b\0")
     const status = Status(base + "/a/file") else { panic("no status") }
     expect(format.U64(status.Size) == shellSays("stat -c %s '" + base + "/a/file'"))
+    const room = "stat -f -c '%a %S' '" + base + "' | { read a s; echo $((a * s)); }"
+    const before = shellSays(room)
     const free = FreeSpace(base) else { panic("no room") }
-    const counted = shellSays("stat -f -c '%a %S' '" + base + "' | { read a s; echo $((a * s)); }")
-    expect(format.U64(free) == counted)
+    const after = shellSays(room)
+    expect(format.U64(free) == before || format.U64(free) == after)
     discard shellSays("rm -rf '" + base + "'")
 }
