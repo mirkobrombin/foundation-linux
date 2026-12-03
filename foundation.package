@@ -3,6 +3,7 @@ name linux
 version 0.2.1
 sdk ^1.1.0
 fcs strict
+target linux
 source src
 test_source tests
 native_source native/signals.c target linux
