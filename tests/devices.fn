@@ -1,0 +1,68 @@
+package linux
+
+import std.bytes
+import std.fs
+import std.text
+
+fn imageByte(head String, index u64) u64 {
+    if index >= 8 return index - 7
+    const code = text.ByteAt(head, index) else { return 0 }
+    code
+}
+
+test "a file image reads bytes and little-endian words and stops at its end" {
+    const dir = fs.CreateTempDirectory(scratch(), "linux-image-") else {
+        panic("cannot create a directory")
+    }
+    const path = dir + "/image"
+    const sized = bytes.NewBuilder(16) else { panic("out of memory") }
+    var builder = sized
+    const head = "KSLPHHRH"
+    var index u64 = 0
+    while index < 16 {
+        builder.WriteByte(imageByte(head, index)) else { panic("out of memory") }
+        index += 1
+    }
+    const content = builder.Finish() else { panic("out of memory") }
+    WriteWhole(path, content) else {
+        panic("cannot write the image")
+    }
+    const image = ReadImage(path, 4096) else { panic("cannot read the image") }
+    expect(image.Len() == 16)
+    expect(image.Byte(0) == 75 && image.Byte(7) == 72 && image.Byte(16) == 0)
+    expect(image.Word64(8) == 578437695752307201)
+    expect(image.Word64(9) == 0)
+    match ReadImage(path, 8) {
+        Ok(other): panic("an image larger than its limit was read")
+        Err(error): expect(Describe(error) == "invalid argument")
+    }
+}
+
+test "devices that cannot answer are refused" {
+    match OpenInput("/no/such/input", false) {
+        Ok(descriptor): panic("a missing input opened")
+        Err(error): expect(Describe(error) == "no such file or directory")
+    }
+    const null = OpenInput("/dev/null", false) else { panic("cannot open /dev/null") }
+    match ReadAxis(null, 0) {
+        Ok(range): panic("/dev/null has an axis")
+        Err(error): {}
+    }
+    match ReadAxis(null, 64) {
+        Ok(range): panic("an axis past the last was read")
+        Err(error): expect(Describe(error) == "invalid argument")
+    }
+    match SetKeyCode(null, 1, 2) {
+        Ok: panic("/dev/null took a key code")
+        Err(error): {}
+    }
+    CloseDescriptor(null)
+    match PermanentAddress("") {
+        Ok(address): panic("an empty interface name was asked")
+        Err(error): expect(Describe(error) == "invalid argument")
+    }
+    match PermanentAddress("lo") {
+        Ok(address): expect(address == "")
+        Err(error): {}
+    }
+}

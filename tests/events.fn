@@ -1,0 +1,21 @@
+package linux
+
+test "a generic netlink group is joined by name and an unknown one is not found" {
+    const joined = JoinGenericGroup("nlctrl", "notify") else { panic("cannot join") }
+    const nothing = ReceiveKernelMessage(joined, 4096) else { panic("cannot read") }
+    const size = nothing.Data.Len() else { panic("no length") }
+    expect(size == 0 && !nothing.Lost)
+    CloseDescriptor(joined)
+    match JoinGenericGroup("nlctrl", "no-such-group") {
+        Ok(descriptor): panic("an unknown group was joined")
+        Err(error): expect(Describe(error) == "no such file or directory")
+    }
+}
+
+test "only what may be written is writable, and a file without switches has none" {
+    expect(Writable("/dev/null") && !Writable("/proc/version") && !Writable("/no/such/file"))
+    match OpenSwitches("/dev/null") {
+        Ok(switches): panic("/dev/null has switches")
+        Err(error): {}
+    }
+}

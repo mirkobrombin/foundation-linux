@@ -205,7 +205,7 @@ fn kernelFormatSix(source kernelMemory, offset u64) String {
         }
         if index == 6 && bestBase == 0 &&
             (bestLength == 6 || (bestLength == 7 && kernelWord(source, offset, 7) != 1) ||
-                (bestLength == 5 && kernelWord(source, offset, 5) == 65535)) {
+            (bestLength == 5 && kernelWord(source, offset, 5) == 65535)) {
             return result + kernelFormatFour(source, offset + 12)
         }
         result = result + kernelHexWord(kernelWord(source, offset, index))

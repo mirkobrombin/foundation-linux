@@ -1,0 +1,226 @@
+package linux
+
+import std.bytes
+import std.text
+
+// The range an absolute axis of an input device reports.
+struct AxisRange {
+    Value i32
+    Minimum i32
+    Maximum i32
+    Fuzz i32
+    Flat i32
+    // Holds units per millimetre, or zero when the device does not say.
+    Resolution i32
+}
+
+// Opens an input device node; `writable` asks for the access remapping needs.
+fn OpenInput(path String, writable bool) Result<i32, Error> {
+    const access u64 = if writable { 2 } else { 0 }
+    var descriptor i32 = -1
+    const failure = kernelOpenPath(path, access | 2048, 0, &descriptor)
+    if failure != 0 return .Err(errorFor(failure))
+    .Ok(descriptor)
+}
+
+// Reads the range of an absolute axis of an input device opened with `OpenInput`.
+fn ReadAxis(descriptor i32, axis u32) Result<AxisRange, Error> {
+    if axis > 63 return .Err(.Invalid)
+    const info = kernelAllocate(24)
+    var result isize = 0
+    // SAFETY: info holds one struct input_absinfo.
+    unsafe {
+        result = syscall("ioctl", descriptor, kernelRequest(2149074240 + u64.From(axis)), info.address)
+    }
+    if result < 0 return .Err(errorFor(kernelErrno(result)))
+    .Ok(AxisRange {
+        Value = kernelSigned32(kernelPeek32(info, 0))
+        Minimum = kernelSigned32(kernelPeek32(info, 4))
+        Maximum = kernelSigned32(kernelPeek32(info, 8))
+        Fuzz = kernelSigned32(kernelPeek32(info, 12))
+        Flat = kernelSigned32(kernelPeek32(info, 16))
+        Resolution = kernelSigned32(kernelPeek32(info, 20))
+    })
+}
+
+// Changes the range of an absolute axis of an input device.
+fn WriteAxis(descriptor i32, axis u32, range AxisRange) Result<void, Error> {
+    if axis > 63 return .Err(.Invalid)
+    const info = kernelAllocate(24)
+    kernelPoke32(info, 0, kernelBits32(range.Value))
+    kernelPoke32(info, 4, kernelBits32(range.Minimum))
+    kernelPoke32(info, 8, kernelBits32(range.Maximum))
+    kernelPoke32(info, 12, kernelBits32(range.Fuzz))
+    kernelPoke32(info, 16, kernelBits32(range.Flat))
+    kernelPoke32(info, 20, kernelBits32(range.Resolution))
+    var result isize = 0
+    // SAFETY: info holds one struct input_absinfo.
+    unsafe {
+        result = syscall("ioctl", descriptor, kernelRequest(1075332544 + u64.From(axis)), info.address)
+    }
+    check(kernelErrno(result))
+}
+
+// Makes a scan code of an input device produce another key code.
+fn SetKeyCode(descriptor i32, scancode u32, code u32) Result<void, Error> {
+    const pair = kernelAllocate(8)
+    kernelPoke32(pair, 0, scancode)
+    kernelPoke32(pair, 4, code)
+    var result isize = 0
+    // SAFETY: pair holds the two unsigned ints the request reads.
+    unsafe {
+        result = syscall("ioctl", descriptor, kernelRequest(1074283780), pair.address)
+    }
+    check(kernelErrno(result))
+}
+
+fn kernelHexDigit(value u64) String {
+    const digits = "0123456789abcdef"
+    const digit = text.Slice(digits, value, value + 1) else { return "0" }
+    digit
+}
+
+// Returns the address a network card was made with, as six hex pairs
+// joined by colons; the empty text when the card has none.
+fn PermanentAddress(name String) Result<String, Error> {
+    const label = bytes.FromText(name)
+    const length = label.Len() else { return .Err(.Invalid) }
+    if length == 0 || length >= 16 return .Err(.Invalid)
+    var handle isize = 0
+    // SAFETY: socket takes only integers.
+    unsafe {
+        handle = syscall("socket", 2, 524290, 0)
+    }
+    if handle < 0 return .Err(errorFor(kernelErrno(handle)))
+    const descriptor = i32.From(handle) else { return .Err(.Invalid) }
+    const wanted = kernelAllocate(40)
+    kernelPoke32(wanted, 0, 32)
+    kernelPoke32(wanted, 4, 32)
+    const request = kernelAllocate(40)
+    var at u64 = 0
+    while at < length {
+        const code = label.At(at) else { break }
+        const byte = u8.From(code) else { break }
+        kernelPoke8(request, at, byte)
+        at += 1
+    }
+    const slot = kernelAt(request, 16)
+    discard kernelAt(request, 23)
+    var result isize = 0
+    // SAFETY: slot has room for one pointer inside struct ifreq, and wanted outlives the call.
+    unsafe {
+        *pointerCast<**u8>(slot) = wanted.address
+        result = syscall("ioctl", descriptor, kernelRequest(35142), request.address)
+    }
+    kernelClose(descriptor)
+    if result < 0 return .Err(errorFor(kernelErrno(result)))
+    if kernelPeek32(wanted, 4) != 6 return .Ok("")
+    var out = ""
+    var zero = true
+    var index u64 = 0
+    while index < 6 {
+        const byte = u64.From(kernelPeek8(wanted, 8 + index))
+        if byte != 0 {
+            zero = false
+        }
+        if index > 0 {
+            out += ":"
+        }
+        out += kernelHexDigit(byte >> 4) + kernelHexDigit(byte & 15)
+        index += 1
+    }
+    if zero return .Ok("")
+    .Ok(out)
+}
+
+// Asks btrfs whether every device of the file system a block device
+// belongs to is present.
+fn BtrfsDeviceReady(node String) Result<bool, Error> {
+    const path = bytes.FromText(node)
+    const length = path.Len() else { return .Err(.Invalid) }
+    if length >= 4087 return .Err(.Invalid)
+    var control i32 = -1
+    const failure = kernelOpenPath("/dev/btrfs-control", 2, 0, &control)
+    if failure != 0 return .Err(errorFor(failure))
+    const arguments = kernelAllocate(4096)
+    var at u64 = 0
+    while at < length {
+        const code = path.At(at) else { break }
+        const byte = u8.From(code) else { break }
+        kernelPoke8(arguments, 8 + at, byte)
+        at += 1
+    }
+    var result isize = 0
+    // SAFETY: arguments holds one struct btrfs_ioctl_vol_args.
+    unsafe {
+        result = syscall("ioctl", control, kernelRequest(2416022567), arguments.address)
+    }
+    kernelClose(control)
+    if result < 0 return .Err(errorFor(kernelErrno(result)))
+    .Ok(result == 0)
+}
+
+// The bytes of a file, read once and kept for random access.
+struct FileImage {
+    memory kernelMemory
+    size u64
+
+    // Returns how many bytes the file held.
+    fn Len(self) u64 {
+        self.size
+    }
+
+    // Returns the byte at an offset, or zero past the end.
+    fn Byte(self, offset u64) u8 {
+        if offset >= self.size return 0
+        kernelPeek8(self.memory, offset)
+    }
+
+    // Returns the little-endian 64-bit word at an offset, or zero when
+    // it does not fit in the file.
+    fn Word64(self, offset u64) u64 {
+        if offset + 8 > self.size || offset + 8 < offset return 0
+        var value u64 = 0
+        var index u64 = 8
+        while index > 0 {
+            index -= 1
+            value = (value << 8) | u64.From(kernelPeek8(self.memory, offset + index))
+        }
+        value
+    }
+}
+
+// Reads a whole file of at most `limit` bytes into memory.
+fn ReadImage(path String, limit u64) Result<own FileImage, Error> {
+    var descriptor i32 = -1
+    const failure = kernelOpenPath(path, 0, 0, &descriptor)
+    if failure != 0 return .Err(errorFor(failure))
+    var end isize = 0
+    // SAFETY: lseek takes only integers.
+    unsafe {
+        end = syscall("lseek", descriptor, 0, 2)
+    }
+    if end < 0 {
+        kernelClose(descriptor)
+        return .Err(errorFor(kernelErrno(end)))
+    }
+    const size = u64.From(end) else { return .Err(.Invalid) }
+    if size > limit {
+        kernelClose(descriptor)
+        return .Err(.Invalid)
+    }
+    const memory = kernelAllocate(size)
+    var done u64 = 0
+    while done < size {
+        var count u64 = 0
+        const code = descriptorReadAtNative(descriptor, kernelAt(memory, done), size - done, done, &count)
+        if code != 0 {
+            kernelClose(descriptor)
+            return .Err(errorFor(code))
+        }
+        if count == 0 break
+        done += count
+    }
+    kernelClose(descriptor)
+    .Ok(own FileImage { memory = memory size = done })
+}

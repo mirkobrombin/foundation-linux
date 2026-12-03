@@ -1,7 +1,6 @@
 package linux
 
 import std.bytes
-import std.env
 import std.text
 
 fn kernelAscii(memory kernelMemory, offset u64, length u64) String {

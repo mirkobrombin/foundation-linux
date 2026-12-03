@@ -1,0 +1,249 @@
+package linux
+
+import std.bytes
+
+// Reports whether this program may write a file.
+fn Writable(path String) bool {
+    const name = kernelPath(path) else { return false }
+    var result isize = 0
+    // SAFETY: name is NUL-terminated.
+    unsafe {
+        result = syscall("faccessat", -100, name.address, 2, 0)
+    }
+    result == 0
+}
+
+fn kernelAttributeFind(data kernelMemory, start u64, end u64, kind u64, &at u64, &length u64) bool {
+    var place = start
+    while place + 4 <= end {
+        const size = u64.From(kernelPeek16(data, place))
+        if size < 4 || place + size > end return false
+        if (u64.From(kernelPeek16(data, place + 2)) & 16383) == kind {
+            at = place + 4
+            length = size - 4
+            return true
+        }
+        place += kernelAlign4(size)
+    }
+    false
+}
+
+fn kernelGenericGroup(descriptor i32, family String, group String) i64 {
+    const name = bytes.FromText(family)
+    const nameLength = name.Len() else { return -1 }
+    const attributeSize = nameLength + 5
+    const total = kernelAlign4(attributeSize) + 20
+    const request = kernelAllocate(total)
+    kernelPoke32(request, 0, kernelLow32(total))
+    kernelPoke16(request, 4, 16)
+    kernelPoke16(request, 6, 1)
+    kernelPoke32(request, 8, 1)
+    kernelPoke8(request, 16, 3)
+    kernelPoke8(request, 17, 2)
+    kernelPoke16(request, 20, kernelLow16(attributeSize))
+    kernelPoke16(request, 22, 2)
+    const copied = kernelCopyIn(request, 24, name) else { return -1 }
+    discard copied
+    const kernel = kernelAllocate(12)
+    kernelPoke16(kernel, 0, 16)
+    var result isize = 0
+    // SAFETY: request holds total bytes and kernel a whole sockaddr_nl.
+    unsafe {
+        result = syscall("sendto", descriptor, request.address, total, 0, kernel.address, 12)
+    }
+    if result < 0 return -1
+    const reply = kernelAllocate(8192)
+    // SAFETY: reply holds 8192 bytes.
+    unsafe {
+        result = syscall("recvfrom", descriptor, reply.address, 8192, 0, 0, 0)
+    }
+    if result < 20 return -1
+    const count = u64.From(result) else { return -1 }
+    if kernelPeek16(reply, 4) == 2 return -1
+    var size = u64.From(kernelPeek32(reply, 0))
+    if size > count {
+        size = count
+    }
+    var groups u64 = 0
+    var groupsLength u64 = 0
+    if !kernelAttributeFind(reply, 20, size, 7, &groups, &groupsLength) return -1
+    var place = groups
+    const end = groups + groupsLength
+    while place + 4 <= end {
+        const entry = u64.From(kernelPeek16(reply, place))
+        if entry < 4 || place + entry > end return -1
+        var label u64 = 0
+        var labelLength u64 = 0
+        var identity u64 = 0
+        var identityLength u64 = 0
+        const named = kernelAttributeFind(reply, place + 4, place + entry, 1, &label, &labelLength)
+        const numbered = kernelAttributeFind(reply, place + 4, place + entry, 2, &identity, &identityLength)
+        if named && numbered && identityLength >= 4 && labelLength > 0 {
+            if kernelText(reply, label, labelLength) == group {
+                return i64.From(kernelPeek32(reply, identity))
+            }
+        }
+        place += kernelAlign4(entry)
+    }
+    - 1
+}
+
+fn kernelLow16(value u64) u16 {
+    const low = u16.From(value & 65535) else { return 0 }
+    low
+}
+
+// Opens a netlink socket that hears one multicast group of a generic
+// netlink family, such as the `event` group of `thermal`. The socket does
+// not block; read it with `ReceiveKernelMessage`.
+fn JoinGenericGroup(family String, group String) Result<i32, Error> {
+    var result isize = 0
+    // SAFETY: socket takes only integers.
+    unsafe {
+        result = syscall("socket", 16, 524291, 16)
+    }
+    if result < 0 return .Err(errorFor(kernelErrno(result)))
+    const descriptor = kernelInt(result)
+    const local = kernelAllocate(12)
+    kernelPoke16(local, 0, 16)
+    // SAFETY: local holds a whole sockaddr_nl.
+    unsafe {
+        result = syscall("bind", descriptor, local.address, 12)
+    }
+    if result != 0 {
+        kernelClose(descriptor)
+        return .Err(errorFor(kernelErrno(result)))
+    }
+    const number = kernelGenericGroup(descriptor, family, group)
+    if number < 0 {
+        kernelClose(descriptor)
+        return .Err(.NotFound)
+    }
+    const chosen = u64.From(number) else {
+        kernelClose(descriptor)
+        return .Err(.Invalid)
+    }
+    const member = kernelAllocate(4)
+    kernelPoke32(member, 0, kernelLow32(chosen))
+    // SAFETY: member holds the group number.
+    unsafe {
+        result = syscall("setsockopt", descriptor, 270, 1, member.address, 4)
+    }
+    if result != 0 {
+        kernelClose(descriptor)
+        return .Err(errorFor(kernelErrno(result)))
+    }
+    const unblocked = descriptorFlags(descriptor, true)
+    if unblocked != 0 {
+        kernelClose(descriptor)
+        return .Err(errorFor(unblocked))
+    }
+    .Ok(descriptor)
+}
+
+// One message taken from a netlink socket that does not block.
+struct KernelMessage {
+    // Holds the bytes, empty when nothing was waiting.
+    Data own bytes.Bytes
+    // Tells that the kernel dropped messages since the last read.
+    Lost bool
+}
+
+// Takes the next message waiting on a netlink socket that does not block,
+// at most `limit` bytes of it.
+fn ReceiveKernelMessage(descriptor i32, limit u64) Result<own KernelMessage, Error> {
+    const buffer = kernelAllocate(limit)
+    var lost = false
+    while true {
+        var got isize = 0
+        // SAFETY: buffer holds limit bytes.
+        unsafe {
+            got = syscall("recvfrom", descriptor, buffer.address, limit, 0, 0, 0)
+        }
+        const failure = kernelErrno(got)
+        if failure == 4 continue
+        if failure == 105 {
+            lost = true
+            continue
+        }
+        if failure == 11 return .Ok(own KernelMessage { Data = bytes.FromText("") Lost = lost })
+        if failure != 0 return .Err(errorFor(failure))
+        const count = u64.From(got) else { return .Err(.Invalid) }
+        return .Ok(own KernelMessage { Data = kernelCopyOut(buffer, 0, count) Lost = lost })
+    }
+    .Err(.Invalid)
+}
+
+// The switches an input device has, such as a lid or a tablet mode switch.
+struct Switches {
+    // Holds the descriptor of the device, opened without blocking.
+    Descriptor i32
+    // Has a bit set for every switch code the device reports.
+    Present u64
+    // Has a bit set for every switch that is on now.
+    State u64
+}
+
+// Opens an input device and tells which switches it has and how they
+// stand. A device that has none is an error.
+fn OpenSwitches(path String) Result<Switches, Error> {
+    var descriptor i32 = -1
+    const failure = kernelOpenPath(path, 2048, 0, &descriptor)
+    if failure != 0 return .Err(errorFor(failure))
+    const bits = kernelAllocate(8)
+    const standing = kernelAllocate(8)
+    var result isize = 0
+    // SAFETY: both buffers hold the eight bytes the requests ask for.
+    unsafe {
+        result = syscall("ioctl", descriptor, kernelRequest(2148025637), bits.address)
+        if result >= 0 {
+            discard syscall("ioctl", descriptor, kernelRequest(2148025627), standing.address)
+        }
+    }
+    if result < 0 {
+        kernelClose(descriptor)
+        return .Err(errorFor(kernelErrno(result)))
+    }
+    const present = kernelPeek64(bits, 0)
+    if present == 0 {
+        kernelClose(descriptor)
+        return .Err(.NoDevice)
+    }
+    .Ok(Switches { Descriptor = descriptor Present = present State = kernelPeek64(standing, 0) })
+}
+
+// A switch that changed on an input device.
+struct SwitchChange {
+    // Tells whether a change was waiting at all.
+    Changed bool
+    // Holds the switch code.
+    Code u32
+    // Tells whether the switch is on.
+    On bool
+}
+
+// Reads the next switch change of a device opened with `OpenSwitches`.
+// Other events are skipped; an error means the device went away.
+fn NextSwitch(descriptor i32) Result<SwitchChange, Error> {
+    const event = kernelAllocate(24)
+    while true {
+        var got isize = 0
+        // SAFETY: event holds one struct input_event.
+        unsafe {
+            got = syscall("read", descriptor, event.address, 24)
+        }
+        const failure = kernelErrno(got)
+        if failure == 4 continue
+        if failure == 11 return .Ok(SwitchChange { Changed = false Code = 0 On = false })
+        if failure != 0 return .Err(errorFor(failure))
+        if got != 24 return .Err(.NoDevice)
+        if kernelPeek16(event, 16) == 5 {
+            return .Ok(SwitchChange {
+                Changed = true
+                Code = u32.From(kernelPeek16(event, 18))
+                On = kernelPeek32(event, 20) != 0
+            })
+        }
+    }
+    .Err(.Invalid)
+}
