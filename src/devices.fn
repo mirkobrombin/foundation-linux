@@ -160,40 +160,50 @@ fn BtrfsDeviceReady(node String) Result<bool, Error> {
     .Ok(result == 0)
 }
 
-// The bytes of a file, read once and kept for random access.
+// A file mapped into memory for reading at random offsets. Mapping it
+// again is cheap: every mapping of the same file shares its pages.
 struct FileImage {
-    memory kernelMemory
-    size u64
+    mapping own Mapping
 
     // Returns how many bytes the file held.
     fn Len(self) u64 {
-        self.size
+        self.mapping.size
     }
 
     // Returns the byte at an offset, or zero past the end.
     fn Byte(self, offset u64) u8 {
-        if offset >= self.size return 0
-        kernelPeek8(self.memory, offset)
+        if offset >= self.mapping.size return 0
+        // SAFETY: the offset was checked against the mapping.
+        unsafe {
+            return *(self.mapping.address + usize.From(offset))
+        }
+        0
+    }
+
+    // Copies `size` bytes from `offset` out of the file.
+    fn Read(self, offset u64, size u64) Result<own bytes.Bytes, Error> {
+        self.mapping.Read(offset, size)
     }
 
     // Returns the little-endian 64-bit word at an offset, or zero when
     // it does not fit in the file.
     fn Word64(self, offset u64) u64 {
-        if offset + 8 > self.size || offset + 8 < offset return 0
+        if offset + 8 > self.mapping.size || offset + 8 < offset return 0
         var value u64 = 0
         var index u64 = 8
         while index > 0 {
             index -= 1
-            value = (value << 8) | u64.From(kernelPeek8(self.memory, offset + index))
+            value = (value << 8) | u64.From(self.Byte(offset + index))
         }
         value
     }
 }
 
-// Reads a whole file of at most `limit` bytes into memory.
-fn ReadImage(path String, limit u64) Result<own FileImage, Error> {
+// Maps a whole file of at most `limit` bytes for reading. An empty file
+// is refused as invalid, since there is nothing to map.
+fn MapFile(path String, limit u64) Result<own FileImage, Error> {
     var descriptor i32 = -1
-    const failure = kernelOpenPath(path, 0, 0, &descriptor)
+    const failure = kernelOpenPath(path, 524288, 0, &descriptor)
     if failure != 0 return .Err(errorFor(failure))
     var end isize = 0
     // SAFETY: lseek takes only integers.
@@ -204,23 +214,16 @@ fn ReadImage(path String, limit u64) Result<own FileImage, Error> {
         kernelClose(descriptor)
         return .Err(errorFor(kernelErrno(end)))
     }
-    const size = u64.From(end) else { return .Err(.Invalid) }
-    if size > limit {
+    const size = u64.From(end) else {
         kernelClose(descriptor)
         return .Err(.Invalid)
     }
-    const memory = kernelAllocate(size)
-    var done u64 = 0
-    while done < size {
-        var count u64 = 0
-        const code = descriptorReadAtNative(descriptor, kernelAt(memory, done), size - done, done, &count)
-        if code != 0 {
-            kernelClose(descriptor)
-            return .Err(errorFor(code))
-        }
-        if count == 0 break
-        done += count
+    if size == 0 || size > limit {
+        kernelClose(descriptor)
+        return .Err(.Invalid)
     }
+    const mapped = Map(descriptor, 0, size, .Read)
     kernelClose(descriptor)
-    .Ok(own FileImage { memory = memory size = done })
+    const mapping = mapped else error { return .Err(error) }
+    .Ok(own FileImage { mapping = mapping })
 }

@@ -10,7 +10,7 @@ fn imageByte(head String, index u64) u64 {
     code
 }
 
-test "a file image reads bytes and little-endian words and stops at its end" {
+test "a mapped file reads bytes and little-endian words and stops at its end" {
     const dir = fs.CreateTempDirectory(scratch(), "linux-image-") else {
         panic("cannot create a directory")
     }
@@ -27,14 +27,33 @@ test "a file image reads bytes and little-endian words and stops at its end" {
     WriteWhole(path, content) else {
         panic("cannot write the image")
     }
-    const image = ReadImage(path, 4096) else { panic("cannot read the image") }
+    const image = MapFile(path, 4096) else { panic("cannot map the image") }
     expect(image.Len() == 16)
     expect(image.Byte(0) == 75 && image.Byte(7) == 72 && image.Byte(16) == 0)
     expect(image.Word64(8) == 578437695752307201)
     expect(image.Word64(9) == 0)
-    match ReadImage(path, 8) {
-        Ok(other): panic("an image larger than its limit was read")
+    const magic = image.Read(0, 8) else { panic("cannot read the head") }
+    const start = magic.Text() else { panic("the head is not text") }
+    expect(start == "KSLPHHRH")
+    match image.Read(12, 8) {
+        Ok(other): panic("a range past the end was read")
         Err(error): expect(Describe(error) == "invalid argument")
+    }
+    match MapFile(path, 8) {
+        Ok(other): panic("an image larger than its limit was mapped")
+        Err(error): expect(Describe(error) == "invalid argument")
+    }
+    const empty = dir + "/empty"
+    WriteWhole(empty, bytes.FromText("")) else {
+        panic("cannot write the empty file")
+    }
+    match MapFile(empty, 8) {
+        Ok(other): panic("an empty file was mapped")
+        Err(error): expect(Describe(error) == "invalid argument")
+    }
+    match MapFile(dir + "/missing", 8) {
+        Ok(other): panic("a missing file was mapped")
+        Err(error): expect(Describe(error) == "no such file or directory")
     }
 }
 
