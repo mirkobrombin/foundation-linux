@@ -399,3 +399,15 @@ test "a descriptor made to wait again blocks until the reader takes" {
     CloseDescriptor(ends.Reader)
     CloseDescriptor(ends.Writer)
 }
+
+test "an ignored signal sent to the process is discarded" {
+    expect(IgnoreSignal(35))
+    var result isize = 0
+    // SAFETY: getpid and kill take only integers.
+    unsafe {
+        const process = syscall("getpid")
+        result = syscall("kill", process, 35)
+    }
+    expect(result == 0)
+    expect(!IgnoreSignal(9))
+}

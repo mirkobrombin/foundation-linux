@@ -42,12 +42,18 @@ fn RequestTermination() bool {
 // errno 32, EPIPE, instead of ending the process with SIGPIPE. It holds for
 // the whole process.
 fn IgnoreBrokenPipes() bool {
+    IgnoreSignal(13)
+}
+
+// Discards signal `number` for the whole process instead of taking its
+// default action. SIGKILL and SIGSTOP cannot be ignored.
+fn IgnoreSignal(number i32) bool {
     const ignoring = kernelAllocate(32)
     kernelPoke64(ignoring, 0, 1)
     var result isize = 0
     // SAFETY: action is a whole kernel struct sigaction that ignores the signal.
     unsafe {
-        result = syscall("rt_sigaction", 13, ignoring.address, 0, 8)
+        result = syscall("rt_sigaction", number, ignoring.address, 0, 8)
     }
     result == 0
 }
