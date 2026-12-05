@@ -1,6 +1,6 @@
 format foundation.package/v1
 name linux
-version 0.2.2
+version 0.2.3
 sdk ^1.1.0
 fcs strict
 target linux
