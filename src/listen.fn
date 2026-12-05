@@ -33,6 +33,13 @@ fn BindLocal(path String) Result<i32, Error> {
     listening(listenLocalNative(path, 2, 0, &descriptor), descriptor)
 }
 
+// Starts taking connections on a stream socket somebody else bound, such
+// as the one Android's init hands a service, which init leaves for the
+// service to listen on. The descriptor keeps waiting the way it was made.
+fn Listen(descriptor i32) Result<void, Error> {
+    check(kernelListen(descriptor, 128))
+}
+
 // Connects to a Unix socket somebody listens on, at a path or an abstract
 // name, and returns the descriptor.
 //

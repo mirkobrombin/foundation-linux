@@ -9,6 +9,16 @@ fn kernelSocketKind(kind i32) u64 {
     526337
 }
 
+fn kernelListen(descriptor i32, backlog i32) i32 {
+    var result isize = 0
+    // SAFETY: listen takes only integers.
+    unsafe {
+        result = syscall("listen", descriptor, backlog)
+    }
+    if result != 0 return kernelErrno(result)
+    0
+}
+
 fn kernelListenFinish(descriptor i32, kind i32, backlog i32, &out i32) i32 {
     if kind != 2 {
         var result isize = 0

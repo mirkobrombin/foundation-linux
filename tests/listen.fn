@@ -735,3 +735,41 @@ test "local time follows the zone files and rules as the C library does" {
     expect(zoneStampIn(bytes.FromText(""), "XXX3YYY,J60/2,300/2", 2024, 13, 1, 0, 0, 0) == 1735700400)
     expect(zoneStampIn(bytes.FromText(""), "XXX3YYY,J60/2,300/2", 2100, 6, 15, 8, 0, 0) == 4116736800)
 }
+
+test "a bound socket starts listening and a datagram one refuses" {
+    const dir = fs.CreateTempDirectory(scratch(), "linux-listen-") else {
+        panic("no scratch directory")
+    }
+    const listener = ListenLocal(dir + "/stream") else {
+        panic("cannot listen")
+    }
+    Listen(listener) else {
+        panic("cannot listen again")
+    }
+    const client = ConnectLocal(dir + "/stream", 1000) else {
+        panic("cannot connect")
+    }
+    const accepted = Accept(listener) else {
+        panic("cannot accept")
+    }
+    CloseDescriptor(accepted.Descriptor)
+    CloseDescriptor(client)
+    CloseDescriptor(listener)
+    const datagrams = BindLocal(dir + "/datagram") else {
+        panic("cannot bind")
+    }
+    const refused = Listen(datagrams)
+    match refused {
+        Ok: panic("a datagram socket listened")
+        Err(_): expect(true)
+    }
+    CloseDescriptor(datagrams)
+    const nothing = Listen(-1)
+    match nothing {
+        Ok: panic("an invalid descriptor listened")
+        Err(_): expect(true)
+    }
+    fs.RemoveTree(dir, 64, 8) else {
+        panic("cannot remove the directory")
+    }
+}
