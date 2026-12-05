@@ -1,0 +1,47 @@
+package linux
+
+extern c fn openLibraryNative(path *u8, mode i32) *void as dlopen
+extern c fn librarySymbolNative(handle *void, name *u8) *void as dlsym
+
+// A shared library loaded into this process. It stays loaded until the
+// process ends, so the addresses it hands out stay valid.
+struct Library {
+    handle usize
+
+    // Returns the address of a function or variable the library exports,
+    // or 0 when it has none of that name. Calling it needs a cast to the
+    // C function pointer type it has, in an unsafe block.
+    fn Symbol(self, name String) usize {
+        const text = kernelPath(name) else error { return 0 }
+        // SAFETY: the handle came from dlopen and the name is NUL-terminated.
+        unsafe {
+            const found = librarySymbolNative(pointerFromAddress<*void>(self.handle), text.address)
+            return pointerAddress(found)
+        }
+        0
+    }
+}
+
+// Loads a shared library by path or by soname, resolving all its symbols at
+// once. A library that cannot be found or loaded is NotFound.
+fn OpenLibrary(path String) Result<Library, Error> {
+    loadLibrary(path, 2)
+}
+
+// Loads a shared library as OpenLibrary does and also lets the libraries
+// loaded after it use its symbols, as a plugin that another library loads
+// by name expects.
+fn OpenLibraryForOthers(path String) Result<Library, Error> {
+    loadLibrary(path, 258)
+}
+
+fn loadLibrary(path String, mode i32) Result<Library, Error> {
+    const text = kernelPath(path) else error { return .Err(errorFor(error)) }
+    // SAFETY: the path is NUL-terminated and mode holds RTLD flags.
+    unsafe {
+        const handle = openLibraryNative(text.address, mode)
+        if isNull(handle) return .Err(.NotFound)
+        return .Ok(Library { handle = pointerAddress(handle) })
+    }
+    .Err(.Invalid)
+}

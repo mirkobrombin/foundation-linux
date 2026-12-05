@@ -884,3 +884,20 @@ test "what the kernel and the files say matches the core utilities" {
     expect(format.U64(free) == before || format.U64(free) == after)
     discard shellSays("rm -rf '" + base + "'")
 }
+
+test "a shared library hands out the functions it exports" {
+    match OpenLibrary("libc.so.6") {
+        Ok(library): {
+            expect(library.Symbol("getpid") != 0)
+            expect(library.Symbol("no_such_function_here") == 0)
+        }
+        Err(error): fail("libc did not load")
+    }
+}
+
+test "a missing shared library is not found" {
+    match OpenLibrary("/no/such/library.so") {
+        Ok(library): fail("loaded a missing library")
+        Err(error): expect(ErrorNumber(error) == 2)
+    }
+}
