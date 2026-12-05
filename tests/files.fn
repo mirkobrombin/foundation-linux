@@ -381,3 +381,24 @@ test "the time a file changed is read to the nanosecond" {
         panic("cannot remove the scratch directory")
     }
 }
+
+test "a missing NVMe controller has no identify page" {
+    match NVMeIdentify("/dev/no-such-nvme") {
+        Ok(found): expect(false)
+        Err(error): expect(ErrorNumber(error) == 2)
+    }
+}
+
+test "trimming a missing mount reports it" {
+    match Trim("/no/such/mount", 0, 4096, 0) {
+        Ok: expect(false)
+        Err(error): expect(ErrorNumber(error) == 2)
+    }
+}
+
+test "the calling thread can take the best effort I/O class" {
+    match SetIOPriority(0, 2, 4) {
+        Ok: {}
+        Err(error): expect(false)
+    }
+}

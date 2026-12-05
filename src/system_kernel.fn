@@ -1275,6 +1275,14 @@ fn clearImmutableNative(path String) i32 {
 }
 
 fn nvmeHealthNative(path String, &status i32) *u8 {
+    nvmeAdminNative(path, 2, 4294967295, 8323074, 512, &status)
+}
+
+fn nvmeIdentifyNative(path String, &status i32) *u8 {
+    nvmeAdminNative(path, 6, 0, 1, 4096, &status)
+}
+
+fn nvmeAdminNative(path String, opcode u8, namespace u32, word u32, size u32, &status i32) *u8 {
     status = 0
     var descriptor i32 = -1
     const failure = kernelOpenPath(path, 0, 0, &descriptor)
@@ -1282,16 +1290,16 @@ fn nvmeHealthNative(path String, &status i32) *u8 {
         status = failure
         return kernelNull()
     }
-    const buffer = bufferNative(512)
+    const buffer = bufferNative(u64.From(size))
     const command = kernelAllocate(72)
-    kernelPoke8(command, 0, 2)
-    kernelPoke32(command, 4, 4294967295)
-    // SAFETY: buffer holds the 512 bytes the command describes.
+    kernelPoke8(command, 0, opcode)
+    kernelPoke32(command, 4, namespace)
+    // SAFETY: buffer holds the bytes the command describes.
     unsafe {
         *pointerCast<**u8>(kernelAt(command, 24)) = buffer
     }
-    kernelPoke32(command, 36, 512)
-    kernelPoke32(command, 40, 8323074)
+    kernelPoke32(command, 36, size)
+    kernelPoke32(command, 40, word)
     kernelPoke32(command, 64, 2000)
     var result isize = 0
     // SAFETY: command holds a whole struct nvme_admin_cmd.
@@ -1305,6 +1313,34 @@ fn nvmeHealthNative(path String, &status i32) *u8 {
         return kernelNull()
     }
     buffer
+}
+
+fn trimNative(path String, start u64, length u64, minimum u64) i32 {
+    var descriptor i32 = -1
+    const failure = kernelOpenPath(path, 0, 0, &descriptor)
+    if failure != 0 return failure
+    const range = kernelAllocate(24)
+    kernelPoke64(range, 0, start)
+    kernelPoke64(range, 8, length)
+    kernelPoke64(range, 16, minimum)
+    var result isize = 0
+    // SAFETY: range holds a whole struct fstrim_range.
+    unsafe {
+        result = syscall("ioctl", descriptor, kernelRequest(3222820985), range.address)
+    }
+    kernelClose(descriptor)
+    if result < 0 return kernelErrno(result)
+    0
+}
+
+fn ioPriorityNative(thread i32, class u32, level u32) i32 {
+    var result isize = 0
+    // SAFETY: ioprio_set takes only integers.
+    unsafe {
+        result = syscall("ioprio_set", 1, thread, (class << 13) | level)
+    }
+    if result < 0 return kernelErrno(result)
+    0
 }
 
 fn kernelNull() *u8 {
