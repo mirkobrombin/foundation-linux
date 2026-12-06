@@ -279,12 +279,27 @@ test "errno values read as the C library words them" {
     expect(ErrorText(ErrorNumber(.NotFound)) == "no such file or directory")
 }
 
+fn numberOfSignal(name String) i32 {
+    match SignalNumber(name) {
+        Some(number): number
+        None: 0
+    }
+}
+
 test "signals and ends of programs read as Go words them" {
     expect(SignalText(9) == "killed")
     expect(SignalText(15) == "terminated")
     expect(SignalText(31) == "bad system call")
     expect(SignalText(34) == "signal 34")
     expect(SignalText(0) == "signal 0")
+    expect(numberOfSignal("SIGTERM") == 15)
+    expect(numberOfSignal("KILL") == 9)
+    expect(numberOfSignal("SIGHUP") == 1)
+    expect(numberOfSignal("SIGSYS") == 31)
+    expect(numberOfSignal("SIGIOT") == 6)
+    expect(numberOfSignal("SIGFOO") == 0)
+    expect(numberOfSignal("SIG") == 0)
+    expect(numberOfSignal("15") == 0)
     expect(Ended { Process = 4 Code = 1 Signal = 0 }.Text() == "exit status 1")
     expect(Ended { Process = 4 Code = 0 Signal = 9 }.Text() == "signal: killed")
 }

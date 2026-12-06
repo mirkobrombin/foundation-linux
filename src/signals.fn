@@ -1,5 +1,7 @@
 package linux
 
+import std.text
+
 @blocking
 extern c fn waitTerminationNative() i32 as linux_wait_termination
 
@@ -56,4 +58,33 @@ fn IgnoreSignal(number i32) bool {
         result = syscall("rt_sigaction", number, ignoring.address, 0, 8)
     }
     result == 0
+}
+
+// Returns the number of the signal named `name`, as the kernel headers
+// write it with or without its `SIG` prefix, such as `SIGTERM` or `TERM`,
+// or None for a name Linux does not give a standard signal.
+fn SignalNumber(name String) Option<i32> {
+    var bare = text.Copy(name)
+    if text.StartsWith(name, "SIG") {
+        const rest = text.Slice(name, 3, text.ByteLen(name)) else {
+            return .None
+        }
+        bare = rest
+    }
+    const known = [
+        "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV",
+        "USR2", "PIPE", "ALRM", "TERM", "STKFLT", "CHLD", "CONT", "STOP", "TSTP", "TTIN",
+        "TTOU", "URG", "XCPU", "XFSZ", "VTALRM", "PROF", "WINCH", "IO", "PWR", "SYS"
+    ]
+    var index i32 = 0
+    while index < 31 {
+        const at = usize.From(index) else {
+            return .None
+        }
+        if known[at] == bare return .Some(index + 1)
+        index += 1
+    }
+    if bare == "IOT" return .Some(6)
+    if bare == "POLL" return .Some(29)
+    .None
 }
