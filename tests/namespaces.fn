@@ -1,0 +1,61 @@
+package linux
+
+import std.bytes
+import std.format
+import std.fs
+import std.text
+
+test "the ids of this process match the ones in proc" {
+    const status = fs.ReadTextSync("/proc/self/status", 65536) else {
+        fail("cannot read /proc/self/status")
+        return
+    }
+    expect(text.Contains(status, "Uid:\t" + format.U32(UserId()) + "\t"))
+    expect(text.Contains(status, "Gid:\t" + format.U32(GroupId()) + "\t"))
+    expect(ParentProcess() > 0)
+}
+
+test "random bytes come back in the size asked" {
+    const first = RandomBytes(32) else {
+        fail("getrandom failed")
+        return
+    }
+    const second = RandomBytes(32) else {
+        fail("getrandom failed")
+        return
+    }
+    const size = first.Len() else {
+        fail("no length")
+        return
+    }
+    expect(size == 32)
+    expect(!bytes.ConstantTimeEqual(first, second))
+}
+
+test "a map other than uid_map or gid_map is refused" {
+    match WriteIdMap(0, "../setgroups", "0 0 1") {
+        Ok: fail("wrote an arbitrary proc file")
+        Err(error): match error {
+            Invalid: pass()
+            _: fail("wrong error")
+        }
+    }
+}
+
+test "pivoting to a missing directory reports an error" {
+    match PivotRoot("/definitely/not/here", "/definitely/not/here/old") {
+        Ok: fail("pivoted to a missing directory")
+        Err(error): pass()
+    }
+}
+
+test "a pipe is not a terminal" {
+    const ends = Pipe() else {
+        fail("no pipe")
+        return
+    }
+    expect(!IsTerminal(ends.Reader))
+    expect(!IsTerminal(-1))
+    CloseDescriptor(ends.Reader)
+    CloseDescriptor(ends.Writer)
+}

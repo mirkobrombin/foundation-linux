@@ -1,0 +1,130 @@
+package linux
+
+import std.bytes
+import std.format
+
+// Namespace flag: a new user namespace.
+fn NewUserNamespace() u64 {
+    268435456
+}
+
+// Namespace flag: a new mount namespace.
+fn NewMountNamespace() u64 {
+    131072
+}
+
+// Namespace flag: a new process id namespace for the children started next.
+fn NewProcessNamespace() u64 {
+    536870912
+}
+
+// Namespace flag: a new network namespace.
+fn NewNetworkNamespace() u64 {
+    1073741824
+}
+
+// Namespace flag: a new System V IPC namespace.
+fn NewIpcNamespace() u64 {
+    134217728
+}
+
+// Namespace flag: a new host name namespace.
+fn NewHostNameNamespace() u64 {
+    67108864
+}
+
+// Namespace flag: a new cgroup namespace rooted at the current cgroup.
+fn NewCgroupNamespace() u64 {
+    33554432
+}
+
+// Mount flag: changes stay inside this mount namespace.
+fn Private() u64 {
+    262144
+}
+
+// Mount flag: apply the change to every mount below the target too.
+fn Recursive() u64 {
+    16384
+}
+
+// Mount flag: no access times are written.
+fn NoAccessTime() u64 {
+    1024
+}
+
+// Moves this process into new namespaces, the flags added together. A new
+// process id namespace takes effect for the children started afterwards.
+fn Unshare(flags u64) Result<void, Error> {
+    check(unshareNative(flags))
+}
+
+// Joins the namespace open at `descriptor`; `kind` is one namespace flag,
+// or 0 to accept any kind.
+fn EnterNamespace(descriptor i32, kind u64) Result<void, Error> {
+    check(enterNamespaceNative(descriptor, kind))
+}
+
+// Makes `newRoot` the root of this mount namespace and leaves the old root
+// mounted at `oldRoot`, which must be a directory below `newRoot`.
+fn PivotRoot(newRoot String, oldRoot String) Result<void, Error> {
+    check(pivotRootNative(newRoot, oldRoot))
+}
+
+// Returns the real user id of this process.
+fn UserId() u32 {
+    userIdNative()
+}
+
+// Returns the real group id of this process.
+fn GroupId() u32 {
+    groupIdNative()
+}
+
+// Returns the id of the process that started this one.
+fn ParentProcess() u32 {
+    parentProcessNative()
+}
+
+// Maps ids of a user namespace. `process` names the namespace by a process
+// inside it, `map` is "uid_map" or "gid_map", and `lines` holds one
+// `inside outside count` triple per line. Group maps written by an
+// unprivileged process need `DenySetGroups` first.
+fn WriteIdMap(process u32, map String, lines String) Result<void, Error> {
+    if map != "uid_map" && map != "gid_map" return .Err(.Invalid)
+    const path = "/proc/" + processText(process) + "/" + map
+    WriteWhole(path, bytes.FromText(lines))
+}
+
+// Turns off setgroups in the user namespace of `process`, as the kernel
+// requires before an unprivileged process writes a group map.
+fn DenySetGroups(process u32) Result<void, Error> {
+    const path = "/proc/" + processText(process) + "/setgroups"
+    WriteWhole(path, bytes.FromText("deny"))
+}
+
+// Fills `count` bytes from the kernel's random source and returns them.
+fn RandomBytes(count u64) Result<own bytes.Bytes, Error> {
+    var code i32 = 0
+    const data = randomBytesNative(count, &code)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(data)
+}
+
+// Ends this process at once with `status`, without running anything else.
+fn ExitNow(status i32) void {
+    exitNative(status)
+}
+
+fn processText(process u32) String {
+    if process == 0 return "self"
+    format.U32(process)
+}
+
+// Keeps every capability this process holds across the next program it
+// runs, by making them inheritable and ambient. A process that created a
+// user namespace and runs as an id other than 0 inside it needs this, or
+// the program it starts there loses its capabilities.
+fn KeepCapabilities() Result<void, Error> {
+    check(keepCapabilitiesNative())
+}

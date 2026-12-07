@@ -1,0 +1,12 @@
+package linux
+
+// Reports whether `descriptor` is open on a terminal.
+fn IsTerminal(descriptor i32) bool {
+    const settings = kernelAllocate(64)
+    var result isize = 0
+    // SAFETY: TCGETS fills a struct termios, which fits in the 64 bytes held.
+    unsafe {
+        result = syscall("ioctl", descriptor, 21505, settings.address)
+    }
+    result == 0
+}

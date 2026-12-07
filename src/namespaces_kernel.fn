@@ -1,0 +1,135 @@
+package linux
+
+import std.bytes
+
+fn unshareNative(flags u64) i32 {
+    var result isize = 0
+    // SAFETY: unshare takes only a flag word.
+    unsafe {
+        result = syscall("unshare", flags)
+    }
+    kernelErrno(result)
+}
+
+fn enterNamespaceNative(descriptor i32, kind u64) i32 {
+    var result isize = 0
+    // SAFETY: setns takes a descriptor and a flag word.
+    unsafe {
+        result = syscall("setns", descriptor, kind)
+    }
+    kernelErrno(result)
+}
+
+fn pivotRootNative(newRoot String, oldRoot String) i32 {
+    const fresh = kernelPath(newRoot) else error { return error }
+    const old = kernelPath(oldRoot) else error { return error }
+    var result isize = 0
+    // SAFETY: both paths are NUL-terminated.
+    unsafe {
+        result = syscall("pivot_root", fresh.address, old.address)
+    }
+    kernelErrno(result)
+}
+
+fn userIdNative() u32 {
+    var result isize = 0
+    // SAFETY: getuid takes no arguments.
+    unsafe {
+        result = syscall("getuid")
+    }
+    kernelBits32(kernelInt(result))
+}
+
+fn groupIdNative() u32 {
+    var result isize = 0
+    // SAFETY: getgid takes no arguments.
+    unsafe {
+        result = syscall("getgid")
+    }
+    kernelBits32(kernelInt(result))
+}
+
+fn parentProcessNative() u32 {
+    var result isize = 0
+    // SAFETY: getppid takes no arguments.
+    unsafe {
+        result = syscall("getppid")
+    }
+    kernelBits32(kernelInt(result))
+}
+
+fn randomBytesNative(count u64, &code i32) own bytes.Bytes {
+    if count == 0 return bytes.FromText("")
+    const memory = kernelAllocate(count)
+    var filled u64 = 0
+    while filled < count {
+        var result isize = 0
+        // SAFETY: the range from filled to count lies inside the allocation.
+        unsafe {
+            const at = kernelAt(memory, filled)
+            result = syscall("getrandom", at, count - filled, 0)
+        }
+        if result < 0 {
+            const failure = kernelErrno(result)
+            if failure != 4 {
+                code = failure
+                return bytes.FromText("")
+            }
+            continue
+        }
+        const got = u64.From(result) else {
+            code = 5
+            return bytes.FromText("")
+        }
+        filled += got
+    }
+    kernelCopyOut(memory, 0, count)
+}
+
+fn exitNative(status i32) void {
+    // SAFETY: exit_group takes only the status and does not return.
+    unsafe {
+        discard syscall("exit_group", status)
+    }
+}
+
+fn keepCapabilitiesNative() i32 {
+    const header = kernelAllocate(8)
+    kernelPoke32(header, 0, 537396514)
+    const data = kernelAllocate(24)
+    var result isize = 0
+    // SAFETY: header is a v3 cap_user_header, data holds its two entries.
+    unsafe {
+        result = syscall("capget", header.address, data.address)
+    }
+    if result < 0 return kernelErrno(result)
+    kernelPoke32(data, 8, kernelPeek32(data, 4))
+    kernelPoke32(data, 20, kernelPeek32(data, 16))
+    // SAFETY: the same header and data, with inheritable set to permitted.
+    unsafe {
+        result = syscall("capset", header.address, data.address)
+    }
+    if result < 0 return kernelErrno(result)
+    var capability u64 = 0
+    while capability < 64 {
+        var word = kernelPeek32(data, 4)
+        if capability >= 32 {
+            word = kernelPeek32(data, 16)
+        }
+        var mask u32 = 1
+        var shift = capability % 32
+        while shift > 0 {
+            mask = mask * 2
+            shift -= 1
+        }
+        if (word & mask) != 0 {
+            // SAFETY: prctl takes only integers.
+            unsafe {
+                result = syscall("prctl", 47, 2, capability, 0, 0)
+            }
+            if result < 0 return kernelErrno(result)
+        }
+        capability += 1
+    }
+    0
+}
