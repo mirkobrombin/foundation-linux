@@ -251,6 +251,12 @@ fn AdoptOrphans() Result<void, Error> {
     check(adoptOrphansNative())
 }
 
+// Keeps this process out of core dumps and stops processes of the same
+// user from attaching to it or reading its memory.
+fn DenyDumping() Result<void, Error> {
+    check(denyDumpingNative())
+}
+
 // Keeps every page of this process in memory, now and later.
 fn LockMemory() Result<void, Error> {
     check(lockMemoryNative(0))

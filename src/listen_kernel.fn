@@ -295,6 +295,15 @@ fn adoptOrphansNative() i32 {
     kernelErrno(result)
 }
 
+fn denyDumpingNative() i32 {
+    var result isize = 0
+    // SAFETY: prctl takes only integers here.
+    unsafe {
+        result = syscall("prctl", 4, 0, 0, 0, 0)
+    }
+    kernelErrno(result)
+}
+
 fn lockMemoryNative(onDemand u32) i32 {
     const flags u64 = if onDemand != 0 { 7 } else { 3 }
     var result isize = 0

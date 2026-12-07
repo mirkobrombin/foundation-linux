@@ -11,7 +11,7 @@ Linux has.
 | Encryption | `AddEncryptionKey`, `RemoveEncryptionKey`, `SetEncryptionPolicy` (fscrypt v2 policies) |
 | Devices | `Open`, `File.Control`, `MakeCharacterDevice`, `MakeBlockDevice`, `NVMeHealthLog` |
 | Files | `ReadRange`, `WriteRange`, `WriteWhole`, `HardLink`, `SymbolicLink`, `ReadLink`, `ResolvePath`, `SyncPath`, `Status`, `SameFile`, `MakeDirectory`, `Rename`, `RemovePath`, `OpenToInspect`, `CreateNew`, `DescriptorStatus`, `DescriptorDevice`, `ModifiedTime`, `ChangeOwner`, `ChangeLinkOwner`, `Owner`, `FreeSpace` |
-| Processes | `Start`, `Reap`, `WaitFor`, `Signal`, `End`, `Alive`, `ProcessGroup`, `AdoptOrphans`, `Execute`, `RunAttached`, `RunFed`, `Process`, `User`, `Pause` |
+| Processes | `Start`, `Reap`, `WaitFor`, `Signal`, `End`, `Alive`, `ProcessGroup`, `AdoptOrphans`, `DenyDumping`, `Execute`, `RunAttached`, `RunFed`, `Process`, `User`, `Pause` |
 | Links | `EvalSymlinks` follows every symbolic link in a path, with the results and error texts of Go's `filepath.EvalSymlinks` |
 | Roots | `OpenRoot`; `Root.Open`, `Status`, `ReadLink`, `MakeDirectory`, `ChangeOwner`, `ChangeMode`, `SetTimes`, `SymbolicLink`, `Remove`, `RemoveAll`, `Rename`, `List`, `MakeAll`, `IsDirectory`: file operations confined beneath a directory, as Go's `os.Root` |
 | Descriptors | `OpenFile` with `ReadOnlyFlag`, `WriteOnlyFlag`, `ReadWriteFlag`, `CreateFlag`, `ExclusiveFlag`, `TruncateFlag`, `AppendFlag`, `DirectoryFlag`, `NoFollowFlag`; `LockDescriptor`, `Poller`, `Pipe`, `SocketPair`, `OpenToRead`, `OpenToAppend`, `OpenToUpdate`, `OpenToWrite`, `OpenToReplace`, `OpenDirectory`, `ReadSome`, `WriteSome`, `DoNotWait`, `CloseDescriptor`, `Poller.WatchWritable`, `Poller.Descriptor`, `IgnoreBrokenPipes`, `IgnoreSignal` |
