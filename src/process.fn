@@ -25,6 +25,9 @@ struct Program {
     Cgroup i32
     // Tells to make the program the leader of a session of its own.
     NewSession bool
+    // Tells to make standard input the controlling terminal of the new
+    // session; it needs `NewSession` and a terminal as `Input`.
+    ControllingTerminal bool = false
     // Tells to run as `User` and `Group` instead of the caller, with the
     // supplementary groups listed in `Groups` as numbers between spaces.
     HasIdentity bool
@@ -102,6 +105,9 @@ fn Start(program Program) Result<i32, Error> {
     var session u32 = 0
     if program.NewSession {
         session = 1
+    }
+    if program.NewSession && program.ControllingTerminal {
+        session = 2
     }
     var process i32 = 0
     const code = processStartNative(

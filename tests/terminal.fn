@@ -1,0 +1,52 @@
+package linux
+
+import std.bytes
+import std.text
+
+test "a program started on a terminal owns it and sees its size" {
+    const pair = OpenPseudoTerminal() else {
+        panic("cannot open a terminal")
+    }
+    SetTerminalSize(pair.Device, 91, 27, 0, 0) else {
+        panic("cannot set the size")
+    }
+    var program = NewProgram(
+        "/bin/sh",
+        "sh\0-c\0stty size; test -t 0 && echo tty; ps -o tpgid= -p $$ | tr -d ' '; echo pid $$\0"
+    )
+    program.Input = pair.Device
+    program.Output = pair.Device
+    program.Error = pair.Device
+    program.NewSession = true
+    program.ControllingTerminal = true
+    const process = Start(program) else {
+        panic("cannot start the program")
+    }
+    kernelClose(pair.Device)
+    var out = ""
+    var more = true
+    while more {
+        const chunk = ReadSome(pair.Control, 4096) else {
+            more = false
+            continue
+        }
+        const size = chunk.Len() else { panic("no length") }
+        if size == 0 {
+            more = false
+            continue
+        }
+        const piece = chunk.Text() else { panic("not text") }
+        out += piece
+    }
+    const ended = WaitFor(process) else { panic("cannot wait") }
+    if !ended.Clean() {
+        panic("the program failed: " + out)
+    }
+    if !text.Contains(out, "27 91") {
+        panic("wrong size: " + out)
+    }
+    if !text.Contains(out, "tty") {
+        panic("no terminal: " + out)
+    }
+    kernelClose(pair.Control)
+}

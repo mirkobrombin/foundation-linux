@@ -1,0 +1,71 @@
+package linux
+
+// The two ends of a new pseudo-terminal.
+struct TerminalPair {
+    // Holds the side the terminal emulator reads and writes.
+    Control i32
+    // Holds the side a program sees as its terminal.
+    Device i32
+}
+
+// Opens a pseudo-terminal. Both descriptors close on exec; give `Device`
+// to a program as its standard streams and set `ControllingTerminal`.
+fn OpenPseudoTerminal() Result<TerminalPair, Error> {
+    var control i32 = -1
+    const failure = kernelOpenPath("/dev/ptmx", 258, 0, &control)
+    if failure != 0 return .Err(errorFor(failure))
+    const unlock = kernelAllocate(4)
+    var result isize = 0
+    // SAFETY: unlock holds one int, the value TIOCSPTLCK reads.
+    unsafe {
+        result = syscall("ioctl", control, kernelRequest(1074025521), unlock.address)
+    }
+    if result < 0 {
+        kernelClose(control)
+        return .Err(errorFor(kernelErrno(result)))
+    }
+    // SAFETY: TIOCGPTPEER takes only open flags.
+    unsafe {
+        result = syscall("ioctl", control, kernelRequest(21569), 524546)
+    }
+    if result < 0 {
+        kernelClose(control)
+        return .Err(errorFor(kernelErrno(result)))
+    }
+    .Ok(TerminalPair { Control = control Device = kernelInt(result) })
+}
+
+// Tells a terminal its size in cells and in pixels; the foreground
+// programs get `SIGWINCH`.
+fn SetTerminalSize(
+    descriptor i32,
+    columns u16,
+    rows u16,
+    width u16,
+    height u16
+) Result<void, Error> {
+    const size = kernelAllocate(8)
+    kernelPoke16(size, 0, rows)
+    kernelPoke16(size, 2, columns)
+    kernelPoke16(size, 4, width)
+    kernelPoke16(size, 6, height)
+    var result isize = 0
+    // SAFETY: size holds one struct winsize.
+    unsafe {
+        result = syscall("ioctl", descriptor, kernelRequest(21524), size.address)
+    }
+    if result < 0 return .Err(errorFor(kernelErrno(result)))
+    .Ok
+}
+
+// Returns the process group in the foreground of a terminal.
+fn TerminalForeground(descriptor i32) Result<i32, Error> {
+    const group = kernelAllocate(4)
+    var result isize = 0
+    // SAFETY: group holds one pid_t, the value TIOCGPGRP writes.
+    unsafe {
+        result = syscall("ioctl", descriptor, kernelRequest(21519), group.address)
+    }
+    if result < 0 return .Err(errorFor(kernelErrno(result)))
+    .Ok(kernelSigned32(kernelPeek32(group, 0)))
+}

@@ -23,6 +23,7 @@ struct spawnPlan {
     errors i32
     cgroup i32
     newSession bool
+    controllingTerminal bool
     hasIdentity bool
     user u64
     group u64
@@ -287,6 +288,15 @@ fn spawnChild(plan spawnPlan, reportWrite i32, slot kernelMemory, scratch kernel
         }
         index += 1
     }
+    if plan.controllingTerminal {
+        // SAFETY: TIOCSCTTY takes only a descriptor and an integer.
+        unsafe {
+            result = syscall("ioctl", 0, kernelRequest(21518), 0)
+        }
+        if result < 0 {
+            spawnFail(report, slot, kernelErrno(result))
+        }
+    }
     if plan.closeOthers {
         // SAFETY: close_range takes only integers.
         unsafe {
@@ -465,6 +475,7 @@ fn spawnSimple(path String, arguments String, environment String) Result<spawnPl
         errors = -1
         cgroup = -1
         newSession = false
+        controllingTerminal = false
         hasIdentity = false
         user = 0
         group = 0

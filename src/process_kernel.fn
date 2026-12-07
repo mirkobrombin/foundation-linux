@@ -135,6 +135,7 @@ fn processStartNative(
     plan.errors = errors
     plan.cgroup = cgroup
     plan.newSession = newSession != 0
+    plan.controllingTerminal = newSession == 2
     plan.hasIdentity = known >= 2
     plan.user = user
     plan.group = group
