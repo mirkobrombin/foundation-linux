@@ -13,9 +13,6 @@ struct spawnPlan {
     path kernelMemory
     arguments spawnVector
     environment spawnVector
-    shellPath kernelMemory
-    shellArguments kernelMemory
-    useShell bool
     directory kernelMemory
     hasDirectory bool
     input i32
@@ -329,12 +326,6 @@ fn spawnChild(plan spawnPlan, reportWrite i32, slot kernelMemory, scratch kernel
     unsafe {
         result = syscall("execve", plan.path.address, plan.arguments.items.address, plan.environment.items.address)
     }
-    if kernelErrno(result) == 8 && plan.useShell {
-        // SAFETY: the shell vector ends with a null entry.
-        unsafe {
-            result = syscall("execve", plan.shellPath.address, plan.shellArguments.address, plan.environment.items.address)
-        }
-    }
     spawnFail(report, slot, kernelErrno(result))
 }
 
@@ -452,22 +443,10 @@ fn spawnSimple(path String, arguments String, environment String) Result<spawnPl
     const program = kernelPath(path) else error { return .Err(error) }
     const vector = spawnVectorFrom(arguments, 0)
     if vector.count == 0 return .Err(22)
-    const shellPath = kernelPath("/bin/sh") else error { return .Err(error) }
-    const shell = kernelAllocate((vector.count + 2) * 8)
-    kernelPointerAt(shell, 0, shellPath)
-    kernelPointerAt(shell, 8, program)
-    var index u64 = 1
-    while index < vector.count {
-        kernelPoke64(shell, (index + 1) * 8, kernelPeek64(vector.items, index * 8))
-        index += 1
-    }
     .Ok(spawnPlan {
         path = program
         arguments = vector
         environment = spawnVectorFrom(environment, 0)
-        shellPath = shellPath
-        shellArguments = shell
-        useShell = false
         directory = kernelAllocate(1)
         hasDirectory = false
         input = -1

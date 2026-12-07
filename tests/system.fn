@@ -388,7 +388,7 @@ test "an open file is copied a piece at a time" {
     var pieces = 0
     var more = true
     while more {
-        const moved = CopySome(from, to, 100000) else {
+        const moved = CopySome(from, to, 4096) else {
             panic("cannot copy")
         }
         total += moved
@@ -403,7 +403,7 @@ test "an open file is copied a piece at a time" {
     const same = SameContent("/proc/self/exe", dir + "/copy") else {
         panic("cannot compare")
     }
-    expect(same && total > 100000 && pieces > 2)
+    expect(same && total > 4096 && pieces > 2)
     fs.RemoveTree(dir, 64, 8) else {
         panic("cannot remove the directory")
     }

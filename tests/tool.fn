@@ -1,5 +1,7 @@
 package linux
 
+import std.bytes
+import std.format
 import std.text
 
 fn scripted(script String) Tool {
@@ -92,12 +94,27 @@ test "how a tool ended reads as Go words it" {
     expect(killed.Text() == "signal: killed")
 }
 
-test "a script without an interpreter line, odd bytes and large input" {
-    var write = scripted("printf 'echo from script\\n' > \"$1\"; chmod +x \"$1\"")
-    write.Arguments = "sh\0-c\0printf 'echo from script\\n' > \"$1\"; chmod +x \"$1\"\0sh\0/tmp/linux-tool-script\0"
-    expect(finished(write).Succeeded())
-    const plain = finished(NewTool("/tmp/linux-tool-script", "linux-tool-script\0"))
-    expect(plain.Output == "from script\n" && plain.Succeeded())
+test "an executable script needs an interpreter line" {
+    const path = "testdata/tool-script-" + format.U32(Process())
+    WriteWhole(path, bytes.FromText("echo from script\n")) else {
+        panic("cannot write the script")
+    }
+    ChangeMode(path, 448) else { panic("cannot make the script executable") }
+    const tool = NewTool(path, "tool-script\0")
+    const plain = RunTool(tool)
+    match plain {
+        Ok(ended): panic("a script without an interpreter line ran")
+        Err(error): expect(Describe(error) == "exec format error")
+    }
+    WriteWhole(path, bytes.FromText("#!/bin/sh\necho from script\n")) else {
+        panic("cannot write the interpreter line")
+    }
+    const ended = finished(tool)
+    RemovePath(path) else { panic("cannot remove the script") }
+    expect(ended.Output == "from script\n" && ended.Succeeded())
+}
+
+test "a tool prints odd bytes and can be fed large input" {
     const odd = finished(scripted("printf 'a\\377b\\303'"))
     expect(odd.Output == "a?b?")
     var large = ""

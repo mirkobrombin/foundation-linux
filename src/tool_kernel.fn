@@ -214,7 +214,6 @@ fn toolRun(tool Tool) Result<ToolEnd, i32> {
     }
     const prepared = spawnSimple(program, tool.Arguments, environment) else error { return .Err(error) }
     var plan = prepared
-    plan.useShell = true
     var feedRead i32 = -1
     var feedWrite i32 = -1
     var outRead i32 = -1

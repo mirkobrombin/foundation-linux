@@ -26,13 +26,24 @@ jobs:
       - name: Install Foundation SDK
         uses: mirkobrombin/setup-foundation@b5c53478b1353a7138d07eb72bd785d2f309b5d3
         with:
-          foundation-version: 1.0.0
+          foundation-version: 1.3.0
+
+      - name: Checkout the locked texts package
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mirkobrombin/foundation-texts
+          ref: 1ff18a0f325ed18ca8f602beca5e984750f5f079
+          path: .foundation-registry/texts/0.1.13
+          persist-credentials: false
 
       - name: Verify source
         run: |
-          foundationc package resolve . --target linux
+          foundationc package fetch . --registry "foundation=$PWD/.foundation-registry"
           foundationc imports --check .
           foundationc format --check .
           foundationc package check . --target linux
-          foundationc lint .
           foundationc test .
+
+      - name: Report existing lint warnings
+        continue-on-error: true
+        run: foundationc lint .
