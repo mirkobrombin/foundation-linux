@@ -94,6 +94,15 @@ test "a program gets its directory, environment and both streams" {
     expect(printed($program) == "out\nerr\n/\nbar-two words\n")
 }
 
+test "a program starts with the file mask it is given" {
+    var masked = shell("grep Umask /proc/self/status")
+    masked.FileMask = 7
+    expect(printed($masked) == "Umask:\t0007\n")
+    var kept = shell("grep Umask /proc/self/status")
+    kept.FileMask = 18
+    expect(printed($kept) == "Umask:\t0022\n")
+}
+
 test "what cannot start is an error, not an exit status" {
     const missing = Start(NewProgram("/definitely/not/here", "x\0"))
     match missing {

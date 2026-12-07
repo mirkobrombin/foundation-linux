@@ -35,6 +35,7 @@ struct spawnPlan {
     policy i64
     priority i64
     ioPriority i64
+    fileMask i64
 }
 
 fn spawnVectorFrom(value String, extra u64) spawnVector {
@@ -210,6 +211,12 @@ fn spawnChild(plan spawnPlan, reportWrite i32, slot kernelMemory, scratch kernel
     const report = kernelInt(moved)
     spawnSchedule(plan, scratch)
     var result isize = 0
+    if plan.fileMask >= 0 {
+        // SAFETY: umask takes only the mask.
+        unsafe {
+            discard syscall("umask", plan.fileMask)
+        }
+    }
     if plan.newSession {
         // SAFETY: setsid takes no arguments.
         unsafe {
@@ -469,6 +476,7 @@ fn spawnSimple(path String, arguments String, environment String) Result<spawnPl
         policy = -1
         priority = 0
         ioPriority = -1
+        fileMask = -1
     })
 }
 

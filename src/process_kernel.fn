@@ -110,7 +110,7 @@ fn processStartNative(
         kernelPoke32(descriptors, index * 4, kernelBits32(kernelNarrowAt(numbers, index)))
         index += 1
     }
-    if kernelNumbers(scheduling, numbers, 5) != 5 return 22
+    if kernelNumbers(scheduling, numbers, 6) != 6 return 22
     var settings = text.Copy(environment)
     var listenAt u64 = 0
     if passedCount > 0 {
@@ -150,6 +150,7 @@ fn processStartNative(
     plan.policy = kernelNumberAt(numbers, 2)
     plan.priority = kernelNumberAt(numbers, 3)
     plan.ioPriority = kernelNumberAt(numbers, 4)
+    plan.fileMask = kernelNumberAt(numbers, 5)
     var started i32 = 0
     var fromChild = false
     const failure = spawnStart(plan, &started, &fromChild)

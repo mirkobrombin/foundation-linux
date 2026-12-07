@@ -53,6 +53,8 @@ struct Program {
     Priority i32
     // Gives the I/O priority value; a negative one keeps the caller's.
     IOPriority i32
+    // Gives the file mode creation mask; a negative one keeps the caller's.
+    FileMask i32 = -1
 }
 
 // Describes a program that starts in the caller's own surroundings, with
@@ -101,7 +103,8 @@ fn Start(program Program) Result<i32, Error> {
     }
     const scheduling = flagNumber(program.HasNice) + " " +
         format.I32(program.Nice) + " " + format.I32(program.Policy) + " " +
-        format.I32(program.Priority) + " " + format.I32(program.IOPriority)
+        format.I32(program.Priority) + " " + format.I32(program.IOPriority) + " " +
+        format.I32(program.FileMask)
     var session u32 = 0
     if program.NewSession {
         session = 1
