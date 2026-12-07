@@ -1,6 +1,5 @@
 package linux
 
-import std.bytes
 import std.text
 
 test "a program started on a terminal owns it and sees its size" {
