@@ -221,9 +221,13 @@ fn standardStreamsNative(path String) i32 {
 }
 
 fn executeNative(path String, arguments String) i32 {
+    executeWithNative(path, arguments, Environment())
+}
+
+fn executeWithNative(path String, arguments String, environment String) i32 {
     const program = kernelPath(path) else { return 36 }
     const vector = spawnVectorFrom(arguments, 0)
-    const settings = spawnVectorFrom(Environment(), 0)
+    const settings = spawnVectorFrom(environment, 0)
     var result isize = 0
     // SAFETY: program is NUL-terminated and both vectors end with a null entry.
     unsafe {
@@ -792,6 +796,22 @@ fn filesystemMagicNative(path String, &magic u64) i32 {
     const failure = kernelStatfs(path, facts)
     if failure != 0 return failure
     magic = kernelPeek64(facts, 0)
+    0
+}
+
+fn mountFlagsNative(path String, &flags u64) i32 {
+    const facts = kernelAllocate(120)
+    const failure = kernelStatfs(path, facts)
+    if failure != 0 return failure
+    const reported = kernelPeek64(facts, 80)
+    var chosen u64 = reported & 3087
+    if (reported & 4096) != 0 {
+        chosen = chosen | 2097152
+    }
+    if (reported & 5120) == 0 {
+        chosen = chosen | 16777216
+    }
+    flags = chosen
     0
 }
 

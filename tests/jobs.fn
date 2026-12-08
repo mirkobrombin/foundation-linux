@@ -1,0 +1,240 @@
+package linux
+
+import std.bytes
+import std.format
+import std.text
+
+test "a descriptor duplicated onto another number writes to the same file" {
+    const pipe = Pipe() else {
+        panic("no pipe")
+    }
+    const spare = Duplicate(pipe.Reader) else {
+        panic("no spare descriptor")
+    }
+    match DuplicateOnto(pipe.Writer, spare) {
+        Ok: {}
+        Err(error): panic("cannot duplicate onto the spare number")
+    }
+    match WriteAll(spare, bytes.FromText("onto")) {
+        Ok: {}
+        Err(error): panic("cannot write through the copy")
+    }
+    CloseDescriptor(spare)
+    CloseDescriptor(pipe.Writer)
+    const data = ReadSome(pipe.Reader, 16) else {
+        panic("cannot read")
+    }
+    const said = data.Text() else {
+        panic("not text")
+    }
+    expect(said == "onto")
+    CloseDescriptor(pipe.Reader)
+}
+
+test "a child that joins a group of its own leads it" {
+    const hold = Pipe() else {
+        panic("no pipe")
+    }
+    const ready = Pipe() else {
+        panic("no pipe")
+    }
+    const child = Fork() else {
+        panic("cannot fork")
+    }
+    if child == 0 {
+        CloseDescriptor(hold.Writer)
+        CloseDescriptor(ready.Reader)
+        match JoinProcessGroup(0, 0) {
+            Ok: {}
+            Err(error): ExitNow(40)
+        }
+        match WriteAll(ready.Writer, bytes.FromText("j")) {
+            Ok: {}
+            Err(error): ExitNow(41)
+        }
+        match ReadSome(hold.Reader, 1) {
+            Ok(data): ExitNow(0)
+            Err(error): ExitNow(42)
+        }
+    }
+    CloseDescriptor(hold.Reader)
+    CloseDescriptor(ready.Writer)
+    match ReadSome(ready.Reader, 1) {
+        Ok(data): {}
+        Err(error): panic("the child never joined")
+    }
+    const group = match ProcessGroup(child) {
+        Ok(found): found
+        Err(error): -1
+    }
+    CloseDescriptor(hold.Writer)
+    CloseDescriptor(ready.Reader)
+    const ended = WaitFor(child) else {
+        panic("cannot wait")
+    }
+    expect(ended.Code == 0)
+    expect(group == child)
+}
+
+test "a program replaced with its own environment sees only that" {
+    const pipe = Pipe() else {
+        panic("no pipe")
+    }
+    const child = Fork() else {
+        panic("cannot fork")
+    }
+    if child == 0 {
+        CloseDescriptor(pipe.Reader)
+        match DuplicateOnto(pipe.Writer, 1) {
+            Ok: {}
+            Err(error): ExitNow(43)
+        }
+        const failed = ExecuteWith("/usr/bin/env", "env\0", "ONLY=this\0")
+        ExitNow(44)
+    }
+    CloseDescriptor(pipe.Writer)
+    var out = ""
+    var more = true
+    while more {
+        const chunk = ReadSome(pipe.Reader, 4096) else {
+            more = false
+            continue
+        }
+        const size = chunk.Len() else {
+            panic("no length")
+        }
+        if size == 0 {
+            more = false
+            continue
+        }
+        const piece = chunk.Text() else {
+            panic("not text")
+        }
+        out += piece
+    }
+    CloseDescriptor(pipe.Reader)
+    const ended = WaitFor(child) else {
+        panic("cannot wait")
+    }
+    expect(ended.Code == 0)
+    expect(out == "ONLY=this\n")
+}
+
+test "a process asked to end with its parent goes when the parent does" {
+    const told = Pipe() else {
+        panic("no pipe")
+    }
+    const ready = Pipe() else {
+        panic("no pipe")
+    }
+    const hold = Pipe() else {
+        panic("no pipe")
+    }
+    const middle = Fork() else {
+        panic("cannot fork")
+    }
+    if middle == 0 {
+        CloseDescriptor(told.Reader)
+        CloseDescriptor(ready.Writer)
+        const last = match Fork() {
+            Ok(found): found
+            Err(error): -1
+        }
+        if last < 0 {
+            ExitNow(45)
+        }
+        if last == 0 {
+            CloseDescriptor(hold.Writer)
+            match EndWithParent(9) {
+                Ok: {}
+                Err(error): ExitNow(46)
+            }
+            match WriteAll(told.Writer, bytes.FromText(format.U32(Process()))) {
+                Ok: {}
+                Err(error): ExitNow(47)
+            }
+            CloseDescriptor(told.Writer)
+            match ReadSome(hold.Reader, 1) {
+                Ok(data): ExitNow(0)
+                Err(error): ExitNow(48)
+            }
+        }
+        CloseDescriptor(told.Writer)
+        match ReadSome(ready.Reader, 1) {
+            Ok(data): ExitNow(0)
+            Err(error): ExitNow(49)
+        }
+    }
+    CloseDescriptor(told.Writer)
+    CloseDescriptor(hold.Reader)
+    CloseDescriptor(ready.Reader)
+    var said = ""
+    var more = true
+    while more {
+        const chunk = ReadSome(told.Reader, 32) else {
+            more = false
+            continue
+        }
+        const size = chunk.Len() else {
+            panic("no length")
+        }
+        if size == 0 {
+            more = false
+            continue
+        }
+        const piece = chunk.Text() else {
+            panic("not text")
+        }
+        said += piece
+    }
+    CloseDescriptor(told.Reader)
+    var last i32 = 0
+    var index u64 = 0
+    while index < text.ByteLen(said) {
+        const digit = text.ByteAt(said, index) else {
+            panic("no byte")
+        }
+        const value = i32.From(digit - 48) else {
+            panic("not a digit")
+        }
+        last = last * 10 + value
+        index += 1
+    }
+    expect(last > 0)
+    const ending = OpenProcess(last) else {
+        panic("cannot open the last process")
+    }
+    CloseDescriptor(ready.Writer)
+    const ended = WaitFor(middle) else {
+        panic("cannot wait")
+    }
+    expect(ended.Code == 0)
+    const poller = NewPoller() else {
+        panic("no poller")
+    }
+    match poller.Watch(ending, 1) {
+        Ok: {}
+        Err(error): panic("cannot watch")
+    }
+    const gone = poller.Wait(5000) else {
+        panic("cannot wait for the end")
+    }
+    expect(!gone.TimedOut)
+    CloseDescriptor(ending)
+    CloseDescriptor(hold.Writer)
+}
+
+test "the flags of a mount read back the way mount takes them" {
+    const proc = MountFlags("/proc") else {
+        panic("cannot read the flags of /proc")
+    }
+    expect((proc & NoSetUser()) != 0)
+    expect((proc & NoExecute()) != 0)
+    expect((proc & 2097152) != 0)
+    expect((proc & 4096) == 0)
+    const root = MountFlags("/") else {
+        panic("cannot read the flags of /")
+    }
+    const allowed u64 = 18877455
+    expect((root | allowed) == allowed)
+}

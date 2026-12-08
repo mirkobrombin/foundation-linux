@@ -116,6 +116,12 @@ fn Execute(path String, arguments String) Error {
     errorFor(executeNative(path, arguments))
 }
 
+// Replaces this program like Execute, with `environment` as the whole
+// environment of the new one: `NAME=value` entries with a NUL byte after each.
+fn ExecuteWith(path String, arguments String, environment String) Error {
+    errorFor(executeWithNative(path, arguments, environment))
+}
+
 // Sets the permission bits of a file.
 fn ChangeMode(path String, mode u32) Result<void, Error> {
     check(changeModeNative(path, mode))
@@ -206,6 +212,19 @@ fn Duplicate(descriptor i32) Result<i32, Error> {
     const code = duplicateDescriptorNative(descriptor, &copy)
     if code != 0 return .Err(errorFor(code))
     .Ok(copy)
+}
+
+// Makes target refer to the same open file as source, closing what target
+// referred to before; the copy stays open across Execute.
+fn DuplicateOnto(source i32, target i32) Result<void, Error> {
+    if source == target return .Ok
+    var result isize = 0
+    // SAFETY: dup3 takes two descriptors and flags only.
+    unsafe {
+        result = syscall("dup3", source, target, 0)
+    }
+    if result < 0 return .Err(errorFor(kernelErrno(result)))
+    .Ok
 }
 
 // Copies the bytes of a file into another, which is created or emptied

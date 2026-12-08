@@ -128,6 +128,16 @@ fn SameFile(left String, right String) bool {
     first.Device == second.Device && one == other
 }
 
+// Returns the options of the mount that holds path as mount flags: read
+// only, no set-user-ID, no devices, no programs and the access time rules.
+// A bind remount must repeat them, or the kernel refuses it.
+fn MountFlags(path String) Result<u64, Error> {
+    var flags u64 = 0
+    const code = mountFlagsNative(path, &flags)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(flags)
+}
+
 // Returns the magic number of the file system that holds path.
 fn FilesystemMagic(path String) Result<u64, Error> {
     var magic u64 = 0

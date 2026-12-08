@@ -216,6 +216,30 @@ fn Alive(process i32) bool {
     process > 0 && processSignalNative(process, 0) == 0
 }
 
+// Asks the kernel to send `number` to this process when the thread that
+// started it ends, so it does not outlive the program that made it.
+fn EndWithParent(number i32) Result<void, Error> {
+    var result isize = 0
+    // SAFETY: PR_SET_PDEATHSIG takes only a signal number.
+    unsafe {
+        result = syscall("prctl", 1, number, 0, 0, 0)
+    }
+    if result < 0 return .Err(errorFor(kernelErrno(result)))
+    .Ok
+}
+
+// Moves a process into a process group; zero for both means the calling
+// process leads a new group of its own.
+fn JoinProcessGroup(process i32, group i32) Result<void, Error> {
+    var result isize = 0
+    // SAFETY: setpgid takes only two process ids.
+    unsafe {
+        result = syscall("setpgid", process, group)
+    }
+    if result < 0 return .Err(errorFor(kernelErrno(result)))
+    .Ok
+}
+
 // Returns the process group a process belongs to.
 fn ProcessGroup(process i32) Result<i32, Error> {
     var group i32 = 0
