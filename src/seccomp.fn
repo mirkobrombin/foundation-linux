@@ -1,0 +1,71 @@
+package linux
+
+import std.collections
+
+// Seccomp flag: apply the filter to every thread of the process.
+fn SeccompSynchronize() u64 {
+    1
+}
+
+// Seccomp flag: return a listener descriptor that receives the calls the
+// filter hands over. Not allowed together with SeccompSynchronize.
+fn SeccompListener() u64 {
+    8
+}
+
+// The number of a system call on this machine, by its kernel name; None when
+// this architecture has no such call.
+fn SyscallNumber(name String) Option<u32> {
+    const found = if kernelArm() { syscallArm(name) } else { syscallIntel(name) }
+    if found < 0 return .None
+    const number = u32.From(found) else {
+        return .None
+    }
+    .Some(number)
+}
+
+// A seccomp filter being described before it is installed on this process.
+// Calls not named are allowed; calls of another architecture, and x32 calls,
+// are refused.
+struct SeccompFilter {
+    Refused own collections.Queue<u32>
+    Handed own collections.Queue<u32>
+    ClosedDomains own collections.Queue<u32>
+}
+
+// Starts an empty filter that allows every call.
+fn NewSeccompFilter() SeccompFilter {
+    SeccompFilter {
+        Refused = collections.NewQueue<u32>()
+        Handed = collections.NewQueue<u32>()
+        ClosedDomains = collections.NewQueue<u32>()
+    }
+}
+
+methods SeccompFilter {
+    // Makes the call fail with EPERM.
+    fn Refuse(&self, number u32) void {
+        self.Refused.Enqueue(number)
+    }
+
+    // Hands the call to the listener, which answers it in place of the kernel.
+    fn Hand(&self, number u32) void {
+        self.Handed.Enqueue(number)
+    }
+
+    // Makes socket() fail with EPERM for an address family, such as 2 for IPv4.
+    fn CloseSocketDomain(&self, domain u32) void {
+        self.ClosedDomains.Enqueue(domain)
+    }
+
+    // Installs the filter and empties this description. New privileges must be
+    // forbidden first. Gives the listener descriptor with SeccompListener, -1
+    // otherwise.
+    fn Install(&self, flags u64) Result<i32, Error> {
+        var program = seccompProgram(&self)
+        var listener i32 = -1
+        const code = seccompInstallNative(&program, flags, &listener)
+        if code != 0 return .Err(errorFor(code))
+        .Ok(listener)
+    }
+}

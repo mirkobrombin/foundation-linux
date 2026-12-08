@@ -554,3 +554,14 @@ fn kernelLow32(value u64) u32 {
     const low = u32.From(value & 4294967295) else { return 0 }
     low
 }
+
+fn forkNative(&child i32) i32 {
+    var result isize = 0
+    // SAFETY: clone with only SIGCHLD and no stack behaves as fork.
+    unsafe {
+        result = syscall("clone", 17, 0, 0, 0, 0)
+    }
+    if result < 0 return kernelErrno(result)
+    child = kernelInt(result)
+    0
+}

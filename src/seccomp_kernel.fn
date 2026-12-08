@@ -1,0 +1,189 @@
+package linux
+
+import std.bytes
+import std.collections
+
+fn syscallIntel(name String) i64 {
+    if name == "open" return 2
+    if name == "socket" return 41
+    if name == "connect" return 42
+    if name == "execve" return 59
+    if name == "rename" return 82
+    if name == "rmdir" return 84
+    if name == "creat" return 85
+    if name == "unlink" return 87
+    if name == "chmod" return 90
+    if name == "fchmod" return 91
+    if name == "ptrace" return 101
+    if name == "mount" return 165
+    if name == "kexec_load" return 246
+    if name == "openat" return 257
+    if name == "unlinkat" return 263
+    if name == "renameat" return 264
+    if name == "fchmodat" return 268
+    if name == "perf_event_open" return 298
+    if name == "setns" return 308
+    if name == "renameat2" return 316
+    if name == "kexec_file_load" return 320
+    if name == "bpf" return 321
+    if name == "execveat" return 322
+    syscallShared(name)
+}
+
+fn syscallArm(name String) i64 {
+    if name == "unlinkat" return 35
+    if name == "renameat" return 38
+    if name == "mount" return 40
+    if name == "fchmod" return 52
+    if name == "fchmodat" return 53
+    if name == "openat" return 56
+    if name == "kexec_load" return 104
+    if name == "ptrace" return 117
+    if name == "socket" return 198
+    if name == "connect" return 203
+    if name == "execve" return 221
+    if name == "perf_event_open" return 241
+    if name == "setns" return 268
+    if name == "renameat2" return 276
+    if name == "bpf" return 280
+    if name == "execveat" return 281
+    if name == "kexec_file_load" return 294
+    syscallShared(name)
+}
+
+fn syscallShared(name String) i64 {
+    if name == "io_uring_setup" return 425
+    if name == "open_tree" return 428
+    if name == "move_mount" return 429
+    if name == "fsopen" return 430
+    if name == "fsconfig" return 431
+    if name == "fsmount" return 432
+    if name == "fspick" return 433
+    if name == "openat2" return 437
+    if name == "mount_setattr" return 442
+    if name == "fchmodat2" return 452
+    - 1
+}
+
+fn seccompWrite(&program bytes.Builder, code u64, jumpTrue u64, jumpFalse u64, value u64) void {
+    discard program.WriteByte(code & 255)
+    discard program.WriteByte(code / 256 & 255)
+    discard program.WriteByte(jumpTrue)
+    discard program.WriteByte(jumpFalse)
+    discard program.WriteByte(value & 255)
+    discard program.WriteByte(value / 256 & 255)
+    discard program.WriteByte(value / 65536 & 255)
+    discard program.WriteByte(value / 16777216 & 255)
+}
+
+fn seccompRefusal() u64 {
+    327681
+}
+
+fn seccompAllowed() u64 {
+    2147418112
+}
+
+fn seccompHandedOver() u64 {
+    2143289344
+}
+
+fn seccompMatches(&program bytes.Builder, number u32, result u64) void {
+    seccompWrite(&program, 21, 0, 1, u64.From(number))
+    seccompWrite(&program, 6, 0, 0, result)
+}
+
+fn seccompHeader(&program bytes.Builder) void {
+    const arm = kernelArm()
+    const architecture u64 = if arm { 3221225655 } else { 3221225534 }
+    seccompWrite(&program, 32, 0, 0, 4)
+    seccompWrite(&program, 21, 1, 0, architecture)
+    seccompWrite(&program, 6, 0, 0, 0)
+    seccompWrite(&program, 32, 0, 0, 0)
+    if arm return
+    seccompWrite(&program, 53, 0, 1, 1073741824)
+    seccompWrite(&program, 6, 0, 0, seccompRefusal())
+}
+
+fn seccompDomains(&program bytes.Builder, &domains collections.Queue<u32>) void {
+    const count = domains.Len()
+    if count == 0 return
+    const socket = match SyscallNumber("socket") {
+        Some(found): found
+        None: {
+            return
+        }
+    }
+    const size = u64.From(count) else {
+        return
+    }
+    seccompWrite(&program, 21, 0, size + 4, u64.From(socket))
+    seccompWrite(&program, 32, 0, 0, 16)
+    var index u64 = 0
+    while index < size {
+        const domain = match domains.Dequeue() {
+            Some(found): found
+            None: {
+                break
+            }
+        }
+        seccompWrite(&program, 21, size + 1 - index, 0, u64.From(domain))
+        index += 1
+    }
+    seccompWrite(&program, 32, 0, 0, 0)
+    seccompWrite(&program, 5, 0, 0, 1)
+    seccompWrite(&program, 6, 0, 0, seccompRefusal())
+}
+
+fn seccompProgram(&filter SeccompFilter) own bytes.Bytes {
+    var program = match bytes.NewBuilder(65536) {
+        Ok(found): found
+        Err(error): panic("cannot start a seccomp program")
+    }
+    seccompHeader(&program)
+    seccompDomains(&program, &filter.ClosedDomains)
+    while true {
+        const handed = match filter.Handed.Dequeue() {
+            Some(found): found
+            None: {
+                break
+            }
+        }
+        seccompMatches(&program, handed, seccompHandedOver())
+    }
+    while true {
+        const refused = match filter.Refused.Dequeue() {
+            Some(found): found
+            None: {
+                break
+            }
+        }
+        seccompMatches(&program, refused, seccompRefusal())
+    }
+    seccompWrite(&program, 6, 0, 0, seccompAllowed())
+    const finished = program.Finish() else {
+        panic("cannot finish a seccomp program")
+    }
+    finished
+}
+
+fn seccompInstallNative(&program bytes.Bytes, flags u64, &listener i32) i32 {
+    const length = program.Len() else { return 22 }
+    const count = length / 8
+    if count == 0 || count > 4096 return 22
+    const instructions = kernelAllocate(length)
+    const copied = kernelCopyIn(instructions, 0, program) else { return 22 }
+    discard copied
+    const header = kernelAllocate(16)
+    const size = u16.From(count) else { return 22 }
+    kernelPoke16(header, 0, size)
+    kernelPointerAt(header, 8, instructions)
+    var result isize = 0
+    // SAFETY: header is a sock_fprog pointing at instructions, both live for the call.
+    unsafe {
+        result = syscall("seccomp", 1, flags, header.address)
+    }
+    if result < 0 return kernelErrno(result)
+    listener = if (flags & 8) != 0 { kernelInt(result) } else { -1 }
+    0
+}

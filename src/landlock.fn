@@ -1,0 +1,82 @@
+package linux
+
+// Landlock right: run a file.
+fn LandlockExecute() u64 {
+    1
+}
+
+// Landlock right: open a file for writing.
+fn LandlockWriteFile() u64 {
+    2
+}
+
+// Landlock right: open a file for reading.
+fn LandlockReadFile() u64 {
+    4
+}
+
+// Landlock right: list a directory.
+fn LandlockReadDirectory() u64 {
+    8
+}
+
+// Landlock rights to run, read and list, with no way to change anything.
+fn LandlockReadOnly() u64 {
+    LandlockExecute() | LandlockReadFile() | LandlockReadDirectory()
+}
+
+// Every file right the given Landlock ABI version can enforce.
+fn LandlockFileRights(version i32) u64 {
+    if version >= 5 return 65535
+    if version >= 3 return 32767
+    if version >= 2 return 16383
+    if version >= 1 return 8191
+    0
+}
+
+// The Landlock ABI version of the running kernel; NotSupported when it has none.
+fn LandlockVersion() Result<i32, Error> {
+    var version i32 = 0
+    const code = landlockVersionNative(&version)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(version)
+}
+
+// A Landlock ruleset being filled before it is enforced on this process.
+struct LandlockRules {
+    Descriptor i32
+    Handled u64
+}
+
+// Starts a ruleset that restricts the file rights in handled and allows them
+// only where Allow grants them.
+fn NewLandlockRules(handled u64) Result<LandlockRules, Error> {
+    var descriptor i32 = -1
+    const code = landlockCreateNative(handled, &descriptor)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(LandlockRules { Descriptor = descriptor Handled = handled })
+}
+
+methods LandlockRules {
+    // Grants rights beneath path; rights the ruleset does not handle are ignored.
+    fn Allow(self, path String, rights u64) Result<void, Error> {
+        check(landlockAllowNative(self.Descriptor, path, rights & self.Handled))
+    }
+
+    // Enforces the ruleset on the calling thread and on every program it starts.
+    // New privileges must be forbidden first.
+    fn Enforce(self) Result<void, Error> {
+        check(landlockEnforceNative(self.Descriptor))
+    }
+
+    // Releases the ruleset; an enforced ruleset stays in force.
+    fn Close(self) void {
+        CloseDescriptor(self.Descriptor)
+    }
+}
+
+// Forbids this process and its children from gaining privileges through
+// set-user-ID programs or file capabilities, as Landlock and seccomp require.
+fn ForbidNewPrivileges() Result<void, Error> {
+    check(forbidNewPrivilegesNative())
+}

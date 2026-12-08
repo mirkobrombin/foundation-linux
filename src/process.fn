@@ -591,3 +591,13 @@ fn ReadWithDescriptor(
 fn CloseDescriptor(descriptor i32) void {
     descriptorCloseNative(descriptor)
 }
+
+// Splits this process in two. The parent gets the child's process id; the
+// child gets 0 and should only make system calls before it runs a program
+// or ends with ExitNow.
+fn Fork() Result<i32, Error> {
+    var child i32 = 0
+    const code = forkNative(&child)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(child)
+}

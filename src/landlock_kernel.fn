@@ -1,0 +1,66 @@
+package linux
+
+fn landlockVersionNative(&version i32) i32 {
+    var result isize = 0
+    // SAFETY: the version query takes a null handledAccess and a zero size.
+    unsafe {
+        result = syscall("landlock_create_ruleset", 0, 0, 1)
+    }
+    if result < 0 return kernelErrno(result)
+    version = kernelInt(result)
+    0
+}
+
+fn landlockCreateNative(handled u64, &descriptor i32) i32 {
+    const handledAccess = kernelAllocate(8)
+    kernelPoke64(handledAccess, 0, handled)
+    var result isize = 0
+    // SAFETY: the handledAccess holds handled_access_fs, the first eight bytes of the struct.
+    unsafe {
+        result = syscall("landlock_create_ruleset", handledAccess.address, 8, 0)
+    }
+    if result < 0 return kernelErrno(result)
+    descriptor = kernelInt(result)
+    0
+}
+
+fn landlockAllowNative(ruleset i32, path String, rights u64) i32 {
+    const name = kernelPath(path) else code {
+        return code
+    }
+    var opened isize = 0
+    // SAFETY: name is a NUL-terminated path that lives for the call.
+    unsafe {
+        opened = syscall("openat", -100, name.address, 2621440, 0)
+    }
+    if opened < 0 return kernelErrno(opened)
+    const parent = kernelInt(opened)
+    const rule = kernelAllocate(16)
+    kernelPoke64(rule, 0, rights)
+    kernelPoke32(rule, 8, kernelBits32(parent))
+    var result isize = 0
+    // SAFETY: rule is a packed landlock_path_beneath_attr that lives for the call.
+    unsafe {
+        result = syscall("landlock_add_rule", ruleset, 1, rule.address, 0)
+    }
+    CloseDescriptor(parent)
+    kernelErrno(result)
+}
+
+fn landlockEnforceNative(ruleset i32) i32 {
+    var result isize = 0
+    // SAFETY: restrict_self takes a descriptor and flags.
+    unsafe {
+        result = syscall("landlock_restrict_self", ruleset, 0)
+    }
+    kernelErrno(result)
+}
+
+fn forbidNewPrivilegesNative() i32 {
+    var result isize = 0
+    // SAFETY: prctl takes only integers here.
+    unsafe {
+        result = syscall("prctl", 38, 1, 0, 0, 0)
+    }
+    kernelErrno(result)
+}

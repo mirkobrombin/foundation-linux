@@ -1,0 +1,162 @@
+package linux
+
+import std.bytes
+import std.format
+
+fn securityPlace(name String) String {
+    const place = scratch() + "/" + name + "-" + format.U64(MonotonicMicroseconds())
+    match MakeDirectory(place, 448) {
+        Ok: {}
+        Err(error): panic("cannot make " + place)
+    }
+    place
+}
+
+fn writes(path String) bool {
+    match WriteWhole(path, bytes.FromText("x")) {
+        Ok: true
+        Err(error): false
+    }
+}
+
+fn childStatus(child i32) i32 {
+    const ended = WaitFor(child) else {
+        panic("cannot wait for the child")
+    }
+    ended.Code
+}
+
+fn landlockChild(version i32, open String, shut String) i32 {
+    const rules = NewLandlockRules(LandlockFileRights(version)) else {
+        return 10
+    }
+    discard rules.Allow("/", LandlockReadOnly())
+    match rules.Allow(open, LandlockFileRights(version)) {
+        Ok: {}
+        Err(error): {
+            return 11
+        }
+    }
+    match ForbidNewPrivileges() {
+        Ok: {}
+        Err(error): {
+            return 12
+        }
+    }
+    match rules.Enforce() {
+        Ok: {}
+        Err(error): {
+            return 13
+        }
+    }
+    rules.Close()
+    if !writes(open + "/kept") return 14
+    if writes(shut + "/lost") return 15
+    0
+}
+
+test "landlock lets a child write only beneath what it allows" {
+    const version = match LandlockVersion() {
+        Ok(found): found
+        Err(error): {
+            return
+        }
+    }
+    expect(version >= 1)
+    expect((LandlockFileRights(version) & LandlockWriteFile()) != 0)
+    const base = securityPlace("landlock")
+    const open = base + "/open"
+    const shut = base + "/shut"
+    discard MakeDirectory(open, 448)
+    discard MakeDirectory(shut, 448)
+    const child = Fork() else {
+        panic("cannot fork")
+    }
+    if child == 0 {
+        ExitNow(landlockChild(version, open, shut))
+    }
+    expect(childStatus(child) == 0)
+    expect(writes(shut + "/after"))
+    discard RemovePath(open + "/kept")
+    discard RemovePath(shut + "/after")
+    discard RemovePath(open)
+    discard RemovePath(shut)
+    discard RemovePath(base)
+}
+
+fn seccompChild(file String) i32 {
+    var filter = NewSeccompFilter()
+    const unlink = match SyscallNumber("unlinkat") {
+        Some(found): found
+        None: {
+            return 20
+        }
+    }
+    filter.Refuse(unlink)
+    filter.CloseSocketDomain(2)
+    filter.CloseSocketDomain(10)
+    match ForbidNewPrivileges() {
+        Ok: {}
+        Err(error): {
+            return 21
+        }
+    }
+    match filter.Install(SeccompSynchronize()) {
+        Ok(listener): {}
+        Err(error): {
+            return 22
+        }
+    }
+    match RemovePath(file) {
+        Ok: {
+            return 23
+        }
+        Err(error): match error {
+            Permission: {}
+            _: {
+                return 24
+            }
+        }
+    }
+    match ListenInternet("127.0.0.1:0") {
+        Ok(descriptor): {
+            return 25
+        }
+        Err(error): {}
+    }
+    const pair = SocketPair() else {
+        return 26
+    }
+    CloseDescriptor(pair.First)
+    CloseDescriptor(pair.Second)
+    0
+}
+
+test "a seccomp filter refuses the calls and socket families it names" {
+    const base = securityPlace("seccomp")
+    const file = base + "/kept"
+    expect(writes(file))
+    const child = Fork() else {
+        panic("cannot fork")
+    }
+    if child == 0 {
+        ExitNow(seccompChild(file))
+    }
+    expect(childStatus(child) == 0)
+    match RemovePath(file) {
+        Ok: {}
+        Err(error): fail("the parent lost unlink to the child's filter")
+    }
+    discard RemovePath(base)
+}
+
+test "system call numbers follow the machine" {
+    match SyscallNumber("openat") {
+        Some(number): expect(number == 257 || number == 56)
+        None: fail("openat has a number on every machine")
+    }
+    match SyscallNumber("no_such_call") {
+        Some(number): fail("an unknown call got a number")
+        None: pass()
+    }
+}
