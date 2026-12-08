@@ -1,0 +1,209 @@
+package linux
+
+import std.bytes
+
+// A system call a seccomp filter handed to its listener. The calling thread
+// waits until the listener answers.
+struct SeccompNotice {
+    Id u64
+    Thread u32
+    Call u32
+    Architecture u32
+    arguments kernelMemory
+}
+
+methods SeccompNotice {
+    // The call argument at index 0 to 5, as the raw register value.
+    fn Argument(self, index u64) u64 {
+        if index > 5 return 0
+        kernelPeek64(self.arguments, index * 8)
+    }
+
+    // The low 32 bits of an argument read as a signed integer, as the kernel
+    // reads int arguments such as descriptors.
+    fn SignedArgument(self, index u64) i32 {
+        const low = u32.From(self.Argument(index) & 4294967295) else {
+            return 0
+        }
+        kernelSigned32(low)
+    }
+}
+
+// Waits for the next call handed to the listener. NotFound means the call
+// went away before it was read; the listener is still good.
+fn NextSeccompNotice(listener i32) Result<SeccompNotice, Error> {
+    const notice = kernelAllocate(80)
+    var result isize = 0
+    // SAFETY: notice holds a struct seccomp_notif of 80 bytes for the call.
+    unsafe {
+        result = syscall("ioctl", listener, kernelRequest(3226476800), notice.address)
+    }
+    if result < 0 return .Err(errorFor(kernelErrno(result)))
+    const arguments = kernelAllocate(48)
+    var index u64 = 0
+    while index < 6 {
+        kernelPoke64(arguments, index * 8, kernelPeek64(notice, 32 + index * 8))
+        index += 1
+    }
+    .Ok(SeccompNotice {
+        Id = kernelPeek64(notice, 0)
+        Thread = kernelPeek32(notice, 8)
+        Call = kernelPeek32(notice, 16)
+        Architecture = kernelPeek32(notice, 20)
+        arguments = arguments
+    })
+}
+
+fn seccompAnswer(listener i32, id u64, value i64, code i32, flags u32) Result<void, Error> {
+    const answer = kernelAllocate(24)
+    kernelPoke64(answer, 0, id)
+    kernelPoke64(answer, 8, seccompBits64(value))
+    kernelPoke32(answer, 16, kernelBits32(code))
+    kernelPoke32(answer, 20, flags)
+    var result isize = 0
+    // SAFETY: answer holds a struct seccomp_notif_resp of 24 bytes for the call.
+    unsafe {
+        result = syscall("ioctl", listener, kernelRequest(3222806785), answer.address)
+    }
+    if result < 0 return .Err(errorFor(kernelErrno(result)))
+    .Ok
+}
+
+fn seccompBits64(value i64) u64 {
+    if value >= 0 {
+        const plain = u64.From(value) else {
+            return 0
+        }
+        return plain
+    }
+    const shifted = u64.From(value + 9223372036854775807 + 1) else {
+        return 0
+    }
+    shifted + 9223372036854775808
+}
+
+// Lets the call run as the kernel would have run it.
+fn ContinueCall(listener i32, id u64) Result<void, Error> {
+    seccompAnswer(listener, id, 0, 0, 1)
+}
+
+// Makes the call fail with the error number, such as 1 for EPERM.
+fn FailCall(listener i32, id u64, code i32) Result<void, Error> {
+    seccompAnswer(listener, id, 0, -code, 0)
+}
+
+// Makes the call return a value without running it.
+fn ReturnFromCall(listener i32, id u64, value i64) Result<void, Error> {
+    seccompAnswer(listener, id, value, 0, 0)
+}
+
+// Whether the call is still waiting for an answer. Data read from the caller
+// before this check may have changed if it is no longer waiting.
+fn CallStillWaiting(listener i32, id u64) bool {
+    const cookie = kernelAllocate(8)
+    kernelPoke64(cookie, 0, id)
+    var result isize = 0
+    // SAFETY: cookie holds the u64 id for the call.
+    unsafe {
+        result = syscall("ioctl", listener, kernelRequest(1074274562), cookie.address)
+    }
+    result == 0
+}
+
+// Puts a copy of `source` into the calling process and answers the call
+// with the new descriptor number, as if the call had opened it.
+fn AnswerWithDescriptor(listener i32, id u64, source i32) Result<i32, Error> {
+    const request = kernelAllocate(24)
+    kernelPoke64(request, 0, id)
+    kernelPoke32(request, 8, 2)
+    kernelPoke32(request, 12, kernelBits32(source))
+    var result isize = 0
+    // SAFETY: request holds a struct seccomp_notif_addfd of 24 bytes for the call.
+    unsafe {
+        result = syscall("ioctl", listener, kernelRequest(1075323139), request.address)
+    }
+    if result < 0 return .Err(errorFor(kernelErrno(result)))
+    .Ok(kernelInt(result))
+}
+
+// Reads `length` bytes at `address` in another process's memory.
+fn ReadProcessMemory(process i32, address u64, length u64) Result<own bytes.Bytes, Error> {
+    if length == 0 return .Ok(bytes.FromText(""))
+    if length > 1048576 return .Err(.Invalid)
+    const buffer = kernelAllocate(length)
+    const local = kernelAllocate(16)
+    const remote = kernelAllocate(16)
+    kernelPointerAt(local, 0, buffer)
+    kernelPoke64(local, 8, length)
+    kernelPoke64(remote, 0, address)
+    kernelPoke64(remote, 8, length)
+    var result isize = 0
+    // SAFETY: local describes buffer, remote describes the other process's range.
+    unsafe {
+        result = syscall("process_vm_readv", process, local.address, 1, remote.address, 1, 0)
+    }
+    if result < 0 return .Err(errorFor(kernelErrno(result)))
+    const read = u64.From(result) else { return .Err(.Invalid) }
+    if read != length return .Err(.Invalid)
+    .Ok(kernelCopyOut(buffer, 0, length))
+}
+
+// Reads a NUL-terminated string at `address` in another process's memory,
+// at most `limit` bytes long. Fails when no NUL comes within the limit.
+fn ReadProcessText(process i32, address u64, limit u64) Result<String, Error> {
+    var collected = match bytes.NewBuilder(limit) {
+        Ok(made): made
+        Err(error): {
+            return .Err(.Invalid)
+        }
+    }
+    var at = address
+    var total u64 = 0
+    while total < limit {
+        const page u64 = 4096 - at % 4096
+        const chunk = if page < limit - total { page } else { limit - total }
+        const data = ReadProcessMemory(process, at, chunk) else error {
+            return .Err(error)
+        }
+        var index u64 = 0
+        while index < chunk {
+            const byte = data.At(index) else { return .Err(.Invalid) }
+            if byte == 0 {
+                const finished = collected.Finish() else {
+                    return .Err(.Invalid)
+                }
+                const text = finished.Text() else {
+                    return .Err(.Invalid)
+                }
+                return .Ok(text)
+            }
+            discard collected.WriteByte(u64.From(byte))
+            index += 1
+        }
+        at += chunk
+        total += chunk
+    }
+    .Err(.Invalid)
+}
+
+// Opens a descriptor that refers to the process, for TakeDescriptor.
+fn OpenProcess(process i32) Result<i32, Error> {
+    var result isize = 0
+    // SAFETY: pidfd_open takes the process id and flags only.
+    unsafe {
+        result = syscall("pidfd_open", process, 0)
+    }
+    if result < 0 return .Err(errorFor(kernelErrno(result)))
+    .Ok(kernelInt(result))
+}
+
+// Gets a copy of another process's descriptor through its process descriptor.
+fn TakeDescriptor(processDescriptor i32, descriptor i32) Result<i32, Error> {
+    var result isize = 0
+    // SAFETY: pidfd_getfd takes two descriptors and flags only.
+    unsafe {
+        result = syscall("pidfd_getfd", processDescriptor, descriptor, 0)
+    }
+    if result < 0 return .Err(errorFor(kernelErrno(result)))
+    .Ok(kernelInt(result))
+}
