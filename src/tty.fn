@@ -10,3 +10,55 @@ fn IsTerminal(descriptor i32) bool {
     }
     result == 0
 }
+
+// Opens the terminal at `path` for reading and writing without making it the
+// controlling terminal. The descriptor stays open across exec, so it can be
+// handed to a program as its standard streams.
+fn OpenTerminalPath(path String) Result<i32, Error> {
+    var descriptor i32 = -1
+    const failure = kernelOpenPath(path, 2 | 256, 0, &descriptor)
+    if failure != 0 return .Err(errorFor(failure))
+    .Ok(descriptor)
+}
+
+// Puts a terminal back into the line mode a shell expects, as `stty sane`
+// does: canonical input with echo, signal keys and the usual control
+// characters, CR read as NL and NL written as CR NL. Input not yet read is
+// dropped.
+fn ResetTerminal(descriptor i32) Result<void, Error> {
+    const settings = kernelAllocate(64)
+    const read = kernelControl(descriptor, kernelRequest(21505), settings)
+    if read != 0 return .Err(errorFor(read))
+    const dropped u32 = 1 | 2 | 32 | 64 | 128 | 512
+    const kept u32 = 4294967295 ^ dropped
+    const input = kernelPeek32(settings, 0) & kept
+    kernelPoke32(settings, 0, input | 256 | 1024 | 8192 | 16384)
+    kernelPoke32(settings, 4, kernelPeek32(settings, 4) | 1 | 4)
+    kernelPoke32(settings, 8, kernelPeek32(settings, 8) | 128)
+    kernelPoke32(settings, 12, 1 | 2 | 8 | 16 | 32 | 512 | 2048 | 32768)
+    kernelPoke8(settings, 17, 3)
+    kernelPoke8(settings, 18, 28)
+    kernelPoke8(settings, 19, 127)
+    kernelPoke8(settings, 20, 21)
+    kernelPoke8(settings, 21, 4)
+    kernelPoke8(settings, 22, 0)
+    kernelPoke8(settings, 23, 1)
+    kernelPoke8(settings, 24, 0)
+    kernelPoke8(settings, 25, 17)
+    kernelPoke8(settings, 26, 19)
+    kernelPoke8(settings, 27, 26)
+    kernelPoke8(settings, 28, 0)
+    kernelPoke8(settings, 29, 18)
+    kernelPoke8(settings, 30, 15)
+    kernelPoke8(settings, 31, 23)
+    kernelPoke8(settings, 32, 22)
+    kernelPoke8(settings, 33, 0)
+    var flushed isize = 0
+    // SAFETY: TCFLSH takes the queue to flush as a plain integer, 0 for input.
+    unsafe {
+        flushed = syscall("ioctl", descriptor, kernelRequest(21515), 0)
+    }
+    const written = kernelControl(descriptor, kernelRequest(21506), settings)
+    if written != 0 return .Err(errorFor(written))
+    .Ok
+}

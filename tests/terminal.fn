@@ -49,3 +49,37 @@ test "a program started on a terminal owns it and sees its size" {
     }
     kernelClose(pair.Control)
 }
+
+test "a terminal left in raw mode is put back into line mode" {
+    const pair = OpenPseudoTerminal() else {
+        panic("cannot open a terminal")
+    }
+    const settings = kernelAllocate(64)
+    expect(kernelControl(pair.Device, kernelRequest(21505), settings) == 0)
+    kernelPoke32(settings, 12, 0)
+    kernelPoke8(settings, 17, 0)
+    expect(kernelControl(pair.Device, kernelRequest(21506), settings) == 0)
+    ResetTerminal(pair.Device) else {
+        panic("cannot reset the terminal")
+    }
+    const after = kernelAllocate(64)
+    expect(kernelControl(pair.Device, kernelRequest(21505), after) == 0)
+    expect((kernelPeek32(after, 12) & 2) == 2)
+    expect((kernelPeek32(after, 12) & 8) == 8)
+    expect(kernelPeek8(after, 17) == 3)
+    expect((kernelPeek32(after, 4) & 4) == 4)
+    kernelClose(pair.Device)
+    kernelClose(pair.Control)
+}
+
+test "a terminal opens by path" {
+    const opened = OpenTerminalPath("/dev/ptmx") else {
+        panic("cannot open /dev/ptmx")
+    }
+    expect(opened >= 0)
+    kernelClose(opened)
+    match OpenTerminalPath("/nonexistent/tty") {
+        Ok(descriptor): fail("opened a missing terminal")
+        Err(error): {}
+    }
+}
