@@ -1191,10 +1191,38 @@ fn readRangeNative(path String, offset u64, length u64, &count u64, &status i32)
     buffer
 }
 
+fn kernelPseudoFiles(descriptor i32) bool {
+    const facts = kernelAllocate(120)
+    var result isize = 0
+    // SAFETY: facts holds a struct statfs of 120 bytes for the call.
+    unsafe {
+        result = syscall("fstatfs", descriptor, facts.address)
+    }
+    if result != 0 return true
+    const kind = kernelPeek32(facts, 0)
+    kind == 1650812274 || kind == 40864 || kind == 3730735588 || kind == 1667723888 ||
+        kind == 2613483 || kind == 1935894131 || kind == 1684170528 || kind == 1650812272
+}
+
 fn writeWholeNative(path String, data *const u8, length u64) i32 {
     var descriptor i32 = -1
     var failure = kernelOpenPath(path, 65, 420, &descriptor)
     if failure != 0 return failure
+    if !kernelPseudoFiles(descriptor) {
+        var emptied isize = 0
+        // SAFETY: ftruncate takes a descriptor and a length only.
+        unsafe {
+            emptied = syscall("ftruncate", descriptor, 0)
+        }
+        if emptied != 0 {
+            failure = kernelErrno(emptied)
+            // SAFETY: close takes only a descriptor.
+            unsafe {
+                discard syscall("close", descriptor)
+            }
+            return failure
+        }
+    }
     var written isize = 0
     // SAFETY: the caller hands length readable bytes.
     unsafe {

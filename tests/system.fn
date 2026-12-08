@@ -901,3 +901,21 @@ test "a missing shared library is not found" {
         Err(error): expect(ErrorNumber(error) == 2)
     }
 }
+
+test "writing a whole file replaces what was there" {
+    const path = scratch() + "/whole-" + format.U64(MonotonicMicroseconds())
+    expect(writes(path))
+    match WriteWhole(path, bytes.FromText("a much longer first text")) {
+        Ok: {}
+        Err(error): panic("cannot write")
+    }
+    match WriteWhole(path, bytes.FromText("short")) {
+        Ok: {}
+        Err(error): panic("cannot write again")
+    }
+    const status = Status(path) else {
+        panic("no status")
+    }
+    expect(status.Size == 5)
+    discard RemovePath(path)
+}
