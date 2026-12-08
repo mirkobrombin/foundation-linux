@@ -861,6 +861,55 @@ fn netInterfaceOfNative(where String, within i32, out *u8, limit u64, &count u64
     0
 }
 
+fn netSendDescriptorsNative(
+    descriptor i32,
+    data *const u8,
+    length u64,
+    passed *const i32,
+    passedCount u64,
+    &count u64
+) i32 {
+    count = 0
+    const payload u64 = passedCount * 4 + 16
+    const room u64 = (payload + 7) / 8 * 8
+    const part = kernelAllocate(16)
+    const control = kernelAllocate(room)
+    const message = kernelAllocate(56)
+    kernelPoke64(control, 0, payload)
+    kernelPoke32(control, 8, 1)
+    kernelPoke32(control, 12, 1)
+    var index u64 = 0
+    while index < passedCount {
+        var one i32 = -1
+        // SAFETY: the caller hands passedCount descriptors at passed.
+        unsafe {
+            one = *(passed + usize.From(index))
+        }
+        kernelPoke32(control, 16 + index * 4, kernelBits32(one))
+        index += 1
+    }
+    // SAFETY: the pointers stored are live for the call: data from the caller, part and control here.
+    unsafe {
+        *pointerCast<**const u8>(kernelAt(part, 0)) = data
+    }
+    kernelPoke64(part, 8, length)
+    kernelPointerAt(message, 16, part)
+    kernelPoke64(message, 24, 1)
+    kernelPointerAt(message, 32, control)
+    kernelPoke64(message, 40, room)
+    var put isize = -4
+    while kernelErrno(put) == 4 {
+        // SAFETY: message describes buffers that live for the call.
+        unsafe {
+            put = syscall("sendmsg", descriptor, message.address, 16384)
+        }
+    }
+    if put < 0 return kernelErrno(put)
+    const sent = u64.From(put) else { return 5 }
+    count = sent
+    0
+}
+
 fn netReceiveDescriptorsNative(
     descriptor i32,
     data *u8,

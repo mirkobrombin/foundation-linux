@@ -240,6 +240,62 @@ struct Carried {
     Descriptors own collections.Queue<i32>
 }
 
+// Writes bytes to a Unix socket and hands every descriptor in `passed`
+// over with them, in that order, at most 28: the other side receives
+// descriptors of its own for the same open files. Returns how many bytes
+// the socket took; the descriptors went with the first of them. The
+// caller still owns and closes the descriptors it passed.
+fn WriteWithDescriptors(
+    descriptor i32,
+    data bytes.Bytes,
+    $passed own collections.Queue<i32>
+) Result<u64, Error> {
+    const size = data.Len() else {
+        return .Err(.Invalid)
+    }
+    const total = passed.Len()
+    if size == 0 || size > MaxRange() || total < 1 || total > 28 return .Err(.Invalid)
+    var queue = passed
+    var count u64 = 0
+    // SAFETY: `buffer` and `held` hold their sizes until released here.
+    unsafe {
+        const buffer = bufferNative(size)
+        const held = bufferNative(112)
+        const list = pointerCast<*i32>(held)
+        var placed usize = 0
+        while true {
+            const next = match queue.Dequeue() {
+                Some(found): found
+                None: {
+                    break
+                }
+            }
+            *(list + placed) = next
+            placed += 1
+        }
+        const filled = data.CopyToRaw(buffer, size)
+        var code i32 = 22
+        match filled {
+            Ok: {
+                code = netSendDescriptorsNative(
+                    descriptor,
+                    buffer,
+                    size,
+                    list,
+                    u64.From(placed),
+                    &count
+                )
+            }
+            Err(error): {}
+        }
+        releaseNative(buffer)
+        releaseNative(held)
+        if code != 0 return .Err(errorFor(code))
+        return .Ok(count)
+    }
+    .Err(.Invalid)
+}
+
 // Reads at most limit bytes from a Unix socket with every descriptor
 // that came along, at most 28 of them, as a stream of messages that each
 // carry descriptors needs.

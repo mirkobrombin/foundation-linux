@@ -1,6 +1,7 @@
 package linux
 
 import std.bytes
+import std.collections
 import std.fs
 import std.text
 import texts
@@ -321,6 +322,77 @@ test "a socket pair carries bytes and a descriptor both ways" {
     CloseDescriptor(ends.First)
     CloseDescriptor(ends.Second)
     CloseDescriptor(pipe.Reader)
+}
+
+test "a socket carries three descriptors in one message, in order" {
+    const ends = SocketPair() else {
+        panic("cannot create a socket pair")
+    }
+    const one = Pipe() else {
+        panic("cannot create the first pipe")
+    }
+    const two = Pipe() else {
+        panic("cannot create the second pipe")
+    }
+    const three = Pipe() else {
+        panic("cannot create the third pipe")
+    }
+    var passed = collections.NewQueue<i32>()
+    passed.Enqueue(one.Writer)
+    passed.Enqueue(two.Writer)
+    passed.Enqueue(three.Writer)
+    const sent = WriteWithDescriptors(ends.First, bytes.FromText("x"), $passed) else {
+        panic("cannot write")
+    }
+    expect(sent == 1)
+    const carried = ReadWithDescriptors(ends.Second, 16) else {
+        panic("nothing arrived")
+    }
+    var received = carried
+    expect(received.Descriptors.Len() == 3)
+    CloseDescriptor(one.Writer)
+    CloseDescriptor(two.Writer)
+    CloseDescriptor(three.Writer)
+    var mark = 0
+    const marks = texts.Fields("a b c")
+    while true {
+        const next = match received.Descriptors.Dequeue() {
+            Some(found): found
+            None: {
+                break
+            }
+        }
+        WriteAll(next, bytes.FromText(marks.At(mark))) else {
+            panic("cannot write through a received descriptor")
+        }
+        CloseDescriptor(next)
+        mark += 1
+    }
+    const firstRead = ReadSome(one.Reader, 4) else {
+        panic("cannot read the first pipe")
+    }
+    expect(texts.Lossy(firstRead) == "a")
+    const secondRead = ReadSome(two.Reader, 4) else {
+        panic("cannot read the second pipe")
+    }
+    expect(texts.Lossy(secondRead) == "b")
+    const thirdRead = ReadSome(three.Reader, 4) else {
+        panic("cannot read the third pipe")
+    }
+    expect(texts.Lossy(thirdRead) == "c")
+    var empty = collections.NewQueue<i32>()
+    match WriteWithDescriptors(ends.First, bytes.FromText("x"), $empty) {
+        Ok(count): panic("sent without descriptors")
+        Err(error): match error {
+            Invalid: pass()
+            _: panic("no descriptors is invalid")
+        }
+    }
+    CloseDescriptor(ends.First)
+    CloseDescriptor(ends.Second)
+    CloseDescriptor(one.Reader)
+    CloseDescriptor(two.Reader)
+    CloseDescriptor(three.Reader)
 }
 
 fn kernelSixText(value String) String {
