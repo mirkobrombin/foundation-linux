@@ -416,6 +416,17 @@ fn lockDescriptorNative(descriptor i32) i32 {
     kernelErrno(result)
 }
 
+fn tryLockDescriptorNative(descriptor i32) i32 {
+    var result isize = -4
+    while kernelErrno(result) == 4 {
+        // SAFETY: flock takes only integers.
+        unsafe {
+            result = syscall("flock", descriptor, 6)
+        }
+    }
+    kernelErrno(result)
+}
+
 fn openFileNative(path String, flags i32, mode u32, &descriptor i32) i32 {
     descriptor = -1
     const name = kernelPath(path) else error { return error }

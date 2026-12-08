@@ -149,6 +149,32 @@ test "a file can be opened with flags and locked" {
     expect((facts.Mode & 511) == 384 || (facts.Mode & 511) == 256)
 }
 
+test "a held lock is reported without waiting" {
+    const place = rootPlace("trylock")
+    const path = place + "/held"
+    const flags = WriteOnlyFlag() | CreateFlag()
+    const first = OpenFile(path, flags, 384) else {
+        panic("open first")
+    }
+    const second = OpenFile(path, flags, 384) else {
+        panic("open second")
+    }
+    match TryLockDescriptor(first) {
+        Ok(taken): expect(taken)
+        Err(_): expect(false)
+    }
+    match TryLockDescriptor(second) {
+        Ok(taken): expect(!taken)
+        Err(_): expect(false)
+    }
+    CloseDescriptor(first)
+    match TryLockDescriptor(second) {
+        Ok(taken): expect(taken)
+        Err(_): expect(false)
+    }
+    CloseDescriptor(second)
+}
+
 test "a root makes and removes whole trees" {
     const place = rootPlace("trees")
     const root = OpenRoot(place) else {

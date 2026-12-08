@@ -65,6 +65,15 @@ fn LockDescriptor(descriptor i32) Result<void, Error> {
     check(lockDescriptorNative(descriptor))
 }
 
+// Tries to take an exclusive flock(2) lock on an open file without waiting.
+// It reports false when another descriptor holds the lock.
+fn TryLockDescriptor(descriptor i32) Result<bool, Error> {
+    const code = tryLockDescriptorNative(descriptor)
+    if code == 11 return .Ok(false)
+    if code != 0 return .Err(errorFor(code))
+    .Ok(true)
+}
+
 // What a file beneath a root is, without following a final symbolic link.
 struct RootEntry {
     // Holds the type and permission bits.
