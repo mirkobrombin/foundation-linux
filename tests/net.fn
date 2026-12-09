@@ -448,3 +448,30 @@ test "address text reads and writes as the C library does" {
     expect(kernelFourText("1.2.3.4 ") == "")
     expect(kernelFourText("") == "")
 }
+
+test "an interface already on stays on and a missing one is refused" {
+    const loopback = match InterfaceUp("lo") {
+        Ok: true
+        Err(error): false
+    }
+    expect(loopback)
+    var refused = 0
+    const names = texts.Fields("nosuchlink0 a-name-far-too-long")
+    var index = 0
+    while index < names.Len() {
+        match InterfaceUp(names.At(index)) {
+            Ok: {}
+            Err(error): {
+                refused += 1
+            }
+        }
+        index += 1
+    }
+    match InterfaceUp("") {
+        Ok: {}
+        Err(error): {
+            refused += 1
+        }
+    }
+    expect(refused == 3)
+}

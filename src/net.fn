@@ -59,6 +59,12 @@ fn AllowBroadcast(descriptor i32) Result<void, Error> {
     check(netBroadcastNative(descriptor))
 }
 
+// Turns the network interface called name on, as `ip link set <name> up`
+// does. An interface already on is left as it is.
+fn InterfaceUp(name String) Result<void, Error> {
+    check(netInterfaceUpNative(name))
+}
+
 // Sends one datagram to a numeric `address:port` or `[address]:port`.
 fn SendTo(descriptor i32, where String, data bytes.Bytes) Result<void, Error> {
     const size = data.Len() else {

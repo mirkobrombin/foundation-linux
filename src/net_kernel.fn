@@ -970,3 +970,30 @@ fn netReceiveDescriptorsNative(
     passedCount = held
     0
 }
+
+fn netInterfaceUpNative(name String) i32 {
+    const length = text.ByteLen(name)
+    if length == 0 || length > 15 return 19
+    const request = kernelAllocate(40)
+    var at u64 = 0
+    while at < length {
+        const code = text.ByteAt(name, at) else { return 22 }
+        const octet = u8.From(code) else { return 22 }
+        kernelPoke8(request, at, octet)
+        at += 1
+    }
+    var result isize = 0
+    // SAFETY: socket takes only integers.
+    unsafe {
+        result = syscall("socket", 2, 524290, 0)
+    }
+    if result < 0 return kernelErrno(result)
+    const control = kernelInt(result)
+    var failed = kernelControl(control, 35091, request)
+    if failed == 0 && (kernelPeek16(request, 16) & 1) == 0 {
+        kernelPoke16(request, 16, kernelPeek16(request, 16) | 1)
+        failed = kernelControl(control, 35092, request)
+    }
+    kernelClose(control)
+    failed
+}
