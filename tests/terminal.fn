@@ -6,12 +6,18 @@ test "a program started on a terminal owns it and sees its size" {
     const pair = OpenPseudoTerminal() else {
         panic("cannot open a terminal")
     }
-    SetTerminalSize(pair.Device, 91, 27, 0, 0) else {
+    SetTerminalSize(pair.Device, 91, 27, 728, 432) else {
         panic("cannot set the size")
     }
+    const size = TerminalSize(pair.Control) else {
+        panic("cannot read the size")
+    }
+    expect(size.Columns == 91 && size.Rows == 27)
+    expect(size.Width == 728 && size.Height == 432)
     var program = NewProgram(
         "/bin/sh",
-        "sh\0-c\0stty size; test -t 0 && echo tty; ps -o tpgid= -p $$ | tr -d ' '; echo pid $$\0"
+        "sh\0-c\0stty size; test -t 0 && echo tty; " +
+        "ps -o tpgid= -p $$ | tr -d ' '; echo pid $$\0"
     )
     program.Input = pair.Device
     program.Output = pair.Device

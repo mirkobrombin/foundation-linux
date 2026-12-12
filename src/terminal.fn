@@ -18,7 +18,12 @@ fn OpenPseudoTerminal() Result<TerminalPair, Error> {
     var result isize = 0
     // SAFETY: unlock holds one int, the value TIOCSPTLCK reads.
     unsafe {
-        result = syscall("ioctl", control, kernelRequest(1074025521), unlock.address)
+        result = syscall(
+            "ioctl",
+            control,
+            kernelRequest(1074025521),
+            unlock.address
+        )
     }
     if result < 0 {
         kernelClose(control)
@@ -35,6 +40,31 @@ fn OpenPseudoTerminal() Result<TerminalPair, Error> {
     .Ok(TerminalPair { Control = control Device = kernelInt(result) })
 }
 
+// The terminal dimensions in cells and pixels.
+struct TerminalDimensions {
+    // Character cells across.
+    Columns u16
+    // Character cells down.
+    Rows u16
+    // Width in pixels, or zero when unknown.
+    Width u16
+    // Height in pixels, or zero when unknown.
+    Height u16
+}
+
+// Reads the terminal size last set by the terminal emulator.
+fn TerminalSize(descriptor i32) Result<TerminalDimensions, Error> {
+    const size = kernelAllocate(8)
+    const failed = kernelControl(descriptor, kernelRequest(21523), size)
+    if failed != 0 return .Err(errorFor(failed))
+    .Ok(TerminalDimensions {
+        Columns = kernelPeek16(size, 2)
+        Rows = kernelPeek16(size, 0)
+        Width = kernelPeek16(size, 4)
+        Height = kernelPeek16(size, 6)
+    })
+}
+
 // Tells a terminal its size in cells and in pixels; the foreground
 // programs get `SIGWINCH`.
 fn SetTerminalSize(
@@ -49,23 +79,15 @@ fn SetTerminalSize(
     kernelPoke16(size, 2, columns)
     kernelPoke16(size, 4, width)
     kernelPoke16(size, 6, height)
-    var result isize = 0
-    // SAFETY: size holds one struct winsize.
-    unsafe {
-        result = syscall("ioctl", descriptor, kernelRequest(21524), size.address)
-    }
-    if result < 0 return .Err(errorFor(kernelErrno(result)))
+    const failed = kernelControl(descriptor, kernelRequest(21524), size)
+    if failed != 0 return .Err(errorFor(failed))
     .Ok
 }
 
 // Returns the process group in the foreground of a terminal.
 fn TerminalForeground(descriptor i32) Result<i32, Error> {
     const group = kernelAllocate(4)
-    var result isize = 0
-    // SAFETY: group holds one pid_t, the value TIOCGPGRP writes.
-    unsafe {
-        result = syscall("ioctl", descriptor, kernelRequest(21519), group.address)
-    }
-    if result < 0 return .Err(errorFor(kernelErrno(result)))
+    const failed = kernelControl(descriptor, kernelRequest(21519), group)
+    if failed != 0 return .Err(errorFor(failed))
     .Ok(kernelSigned32(kernelPeek32(group, 0)))
 }
